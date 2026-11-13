@@ -1,0 +1,21 @@
+{
+  "name": "@sa/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@sa/db": "workspace:*",
+    "better-auth": "^1.7.22",
+    "kysely": "^0.29.9",
+    "pg": "^8.23.1",
+    "resend": "^6.38.0",
+    "zod": "^4.6.7"
+  }
+}

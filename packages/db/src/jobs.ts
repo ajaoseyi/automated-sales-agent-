@@ -1,0 +1,28 @@
+import type { QueueOptions } from "pg-boss";
+
+export const PGBOSS_SCHEMA = "pgboss";
+
+/**
+ * Every pg-boss queue the system uses. Queues are created by the migration
+ * (owner role) so the app role never needs DDL rights. Retries use exponential
+ * backoff so rate-limited model calls retry without blocking requests.
+ */
+export const QUEUES = {
+  /** One customer turn through the agent graph. */
+  agentTurn: { name: "agent-turn", options: { retryLimit: 4, retryDelay: 5, retryBackoff: true, retryDelayMax: 120, expireInSeconds: 300 } },
+  /** Text-extract + LLM-extract one uploaded document. */
+  extractDocument: { name: "extract-document", options: { retryLimit: 5, retryDelay: 15, retryBackoff: true, retryDelayMax: 600, expireInSeconds: 900 } },
+  /** Merge per-document extractions into a draft profile + coverage map. */
+  mergeProfile: { name: "merge-profile", options: { retryLimit: 5, retryDelay: 15, retryBackoff: true, retryDelayMax: 600, expireInSeconds: 900 } },
+  /** Produce the next interview question / follow-up. */
+  interviewStep: { name: "interview-step", options: { retryLimit: 4, retryDelay: 5, retryBackoff: true, retryDelayMax: 120, expireInSeconds: 300 } },
+  /** Embed approved protocol cards. */
+  embedCards: { name: "embed-cards", options: { retryLimit: 5, retryDelay: 30, retryBackoff: true, retryDelayMax: 900, expireInSeconds: 600 } },
+} as const satisfies Record<string, { name: string; options: QueueOptions }>;
+
+export type QueueName = (typeof QUEUES)[keyof typeof QUEUES]["name"];
+
+/** Every job payload carries the business it belongs to; workers run withSystem({businessId}). */
+export interface BusinessJob {
+  businessId: string;
+}

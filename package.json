@@ -1,0 +1,22 @@
+{
+  "name": "sales-agent",
+  "private": true,
+  "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "db:migrate": "pnpm --filter @sa/db migrate",
+    "db:seed": "pnpm --filter @sa/db seed",
+    "db:tunnel": "echo ssh -N -L 55432:localhost:5432 USER@VPS_IP"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "dotenv": "^18.0.10",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.0"
+  }
+}

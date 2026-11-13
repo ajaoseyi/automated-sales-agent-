@@ -1,0 +1,333 @@
+// Kysely table types. Keep in sync with migrations/*.sql.
+import type { ColumnType, Generated, Insertable, Selectable, Updateable } from "kysely";
+
+type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
+type Json<T = unknown> = ColumnType<T, T | string | undefined, T | string>;
+/** bigint columns come back from pg as strings; we parse to number at the edges (kobo fits in 2^53). */
+type Kobo = ColumnType<string, number | bigint | string, number | bigint | string>;
+
+export type MemberRole = "owner" | "admin" | "team_member";
+export type ProfileStatus = "draft" | "approved" | "superseded";
+export type CardSource = "form" | "document" | "interview";
+export type CardVisibility = "public" | "internal";
+export type DraftStatus = "draft" | "approved" | "rejected";
+export type RuleSource = "default" | "suggested";
+export type LeadStage = "new" | "qualified" | "won" | "lost";
+export type ConversationStatus = "agent" | "paused_for_human" | "closed";
+export type MsgDirection = "inbound" | "outbound";
+export type MsgSender = "agent" | "human" | "customer";
+export type OrderStatus = "pending_payment" | "paid" | "fulfilled" | "cancelled";
+export type ScanStatus = "pending" | "clean" | "infected" | "skipped";
+
+export interface UserTable {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: Generated<boolean>;
+  image: string | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface SessionTable {
+  id: string;
+  expiresAt: Timestamp;
+  token: string;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Generated<Timestamp>;
+  ipAddress: string | null;
+  userAgent: string | null;
+  userId: string;
+}
+
+export interface BusinessesTable {
+  id: Generated<string>;
+  name: string;
+  category: string | null;
+  locations: Generated<string[]>;
+  hours: Json<Record<string, string>>;
+  about: string | null;
+  vision: string | null;
+  mission: string | null;
+  identity: Json<Record<string, unknown>>;
+  data_key_encrypted: Buffer | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface MembershipsTable {
+  business_id: string;
+  user_id: string;
+  role: MemberRole;
+  created_at: Generated<Timestamp>;
+}
+
+export interface ProductsTable {
+  id: Generated<string>;
+  business_id: string;
+  name: string;
+  variant: string | null;
+  price_kobo: Kobo;
+  in_stock: Generated<boolean>;
+  stock_qty: number | null;
+  description: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface DeliveryZonesTable {
+  id: Generated<string>;
+  business_id: string;
+  zone: string;
+  fee_kobo: Kobo;
+  eta: string | null;
+}
+
+export interface BusinessLimitsTable {
+  business_id: string;
+  max_discount_pct: ColumnType<string, number | string | undefined, number | string>;
+  approval_threshold_kobo: ColumnType<string, number | string | undefined, number | string>;
+  refund_window_days: Generated<number>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface BankDetailsTable {
+  business_id: string;
+  account_name: string;
+  bank: string;
+  account_number: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface DocumentsTable {
+  id: Generated<string>;
+  business_id: string;
+  storage_path: string;
+  original_name: string;
+  type: string;
+  mime_type: string;
+  size_bytes: number;
+  uploaded_by: string | null;
+  scan_status: Generated<ScanStatus>;
+  extracted_at: Timestamp | null;
+  extraction_error: string | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface ProfileVersionsTable {
+  id: Generated<string>;
+  business_id: string;
+  version: number;
+  status: Generated<ProfileStatus>;
+  tone_summary: string | null;
+  tone_profile: Json | null;
+  faqs: Json<Array<{ q: string; a: string }>>;
+  coverage: Json<Record<string, { status: "covered" | "partial" | "missing"; reason: string }>>;
+  approved_by: string | null;
+  approved_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface SituationsTable {
+  key: string;
+  situation: string;
+  scenario_question: string;
+  capture: string;
+  default_escalate: string;
+  is_supporting: boolean;
+  sort_order: number;
+}
+
+export interface ProtocolCardsTable {
+  id: Generated<string>;
+  business_id: string;
+  profile_version_id: string;
+  situation_key: string | null;
+  title: string;
+  owner_words: string;
+  rule_summary: string;
+  source: CardSource;
+  source_ref: string | null;
+  evidence: string | null;
+  visibility: Generated<CardVisibility>;
+  status: Generated<DraftStatus>;
+  embedding: string | null; // pgvector text form '[0.1,0.2,...]'
+  embedding_model: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface EscalationRulesTable {
+  id: Generated<string>;
+  business_id: string;
+  key: string;
+  description: string;
+  trigger_type: string;
+  enabled: Generated<boolean>;
+  source: Generated<RuleSource>;
+  status: Generated<DraftStatus>;
+  escalation_contact: string | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface InterviewSessionsTable {
+  id: Generated<string>;
+  business_id: string;
+  profile_version_id: string | null;
+  status: Generated<string>;
+  queue: Generated<string[]>;
+  current_situation: string | null;
+  followups_used: Generated<number>;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface InterviewMessagesTable {
+  id: Generated<string>;
+  business_id: string;
+  session_id: string;
+  role: "interviewer" | "owner";
+  situation_key: string | null;
+  text: string;
+  created_at: Generated<Timestamp>;
+}
+
+export interface CustomersTable {
+  id: Generated<string>;
+  business_id: string;
+  channel: string;
+  channel_user_id: string;
+  name: string | null;
+  lead_stage: Generated<LeadStage>;
+  created_at: Generated<Timestamp>;
+}
+
+export interface ConversationsTable {
+  id: Generated<string>;
+  business_id: string;
+  customer_id: string;
+  channel: string;
+  status: Generated<ConversationStatus>;
+  assigned_to: string | null;
+  summary: string | null;
+  escalation_reason: string | null;
+  last_message_at: Generated<Timestamp>;
+  created_at: Generated<Timestamp>;
+}
+
+export interface MessagesTable {
+  id: Generated<string>;
+  business_id: string;
+  conversation_id: string;
+  direction: MsgDirection;
+  sender: MsgSender;
+  sender_user_id: string | null;
+  text: string | null;
+  media_ref: string | null;
+  channel_message_id: string | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface OrderItem {
+  product_id: string;
+  name: string;
+  variant: string | null;
+  qty: number;
+  unit_price_kobo: number;
+}
+
+export interface OrdersTable {
+  id: Generated<string>;
+  business_id: string;
+  conversation_id: string | null;
+  items: Json<OrderItem[]>;
+  delivery_zone: string | null;
+  delivery_fee_kobo: ColumnType<string, number | string | undefined, number | string>;
+  total_kobo: Kobo;
+  payment_link: string | null;
+  status: Generated<OrderStatus>;
+  customer_details: Json<Record<string, unknown>>;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface SandboxLinksTable {
+  id: Generated<string>;
+  business_id: string;
+  token_hash: string;
+  label: string | null;
+  revoked_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface UsageEventsTable {
+  id: Generated<string>;
+  business_id: string;
+  kind: "message" | "model_call";
+  channel: string | null;
+  direction: MsgDirection | null;
+  sender: MsgSender | null;
+  conversation_id: string | null;
+  profile: string | null;
+  provider: string | null;
+  model: string | null;
+  used_fallback: boolean | null;
+  latency_ms: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  error: string | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface LlmDailyUsageTable {
+  provider: string;
+  day: ColumnType<string, string, string>;
+  requests: Generated<number>;
+  rate_limited: Generated<number>;
+}
+
+export interface AuditLogTable {
+  id: Generated<string>;
+  business_id: string;
+  actor: string | null;
+  action: string;
+  object: string;
+  object_id: string | null;
+  before: Json | null;
+  after: Json | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface DB {
+  user: UserTable;
+  session: SessionTable;
+  businesses: BusinessesTable;
+  memberships: MembershipsTable;
+  products: ProductsTable;
+  delivery_zones: DeliveryZonesTable;
+  business_limits: BusinessLimitsTable;
+  bank_details: BankDetailsTable;
+  documents: DocumentsTable;
+  profile_versions: ProfileVersionsTable;
+  situations: SituationsTable;
+  protocol_cards: ProtocolCardsTable;
+  escalation_rules: EscalationRulesTable;
+  interview_sessions: InterviewSessionsTable;
+  interview_messages: InterviewMessagesTable;
+  customers: CustomersTable;
+  conversations: ConversationsTable;
+  messages: MessagesTable;
+  orders: OrdersTable;
+  sandbox_links: SandboxLinksTable;
+  usage_events: UsageEventsTable;
+  llm_daily_usage: LlmDailyUsageTable;
+  audit_log: AuditLogTable;
+}
+
+export type Business = Selectable<BusinessesTable>;
+export type Product = Selectable<ProductsTable>;
+export type NewProduct = Insertable<ProductsTable>;
+export type ProductUpdate = Updateable<ProductsTable>;
+export type Conversation = Selectable<ConversationsTable>;
+export type Message = Selectable<MessagesTable>;
