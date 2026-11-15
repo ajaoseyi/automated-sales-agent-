@@ -42,10 +42,12 @@ Prerequisites: Node 22+ and corepack (it ships with Node). `pnpm` here means
    sudo mkdir -p /etc/sales-agent
    sudo install -m 600 /dev/null /etc/sales-agent/db.env
    sudo nano /etc/sales-agent/db.env
+   #   PG_SUPERUSER_PASSWORD=... (Docker variant only)
    #   PROD_OWNER_PASSWORD=...  PROD_APP_PASSWORD=...
    #   DEV_OWNER_PASSWORD=...   DEV_APP_PASSWORD=...
-   #   (openssl rand -base64 24 for each)
-   sudo bash infra/server/10-postgres.sh
+   #   (openssl rand -hex 24 for each)
+   sudo bash infra/server/10-postgres-docker.sh   # Postgres in a container on 127.0.0.1
+   # or: sudo bash infra/server/10-postgres-apt.sh  (native PGDG install, Ubuntu LTS hosts)
    ```
 2. **Laptop: open the tunnel** and leave it running:
    ```bash

@@ -6,10 +6,10 @@
     "node": ">=22"
   },
   "scripts": {
-    "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
-    "db:migrate": "pnpm --filter @sa/db migrate",
-    "db:seed": "pnpm --filter @sa/db seed",
+    "typecheck": "corepack pnpm -r typecheck",
+    "test": "corepack pnpm -r test",
+    "db:migrate": "corepack pnpm --filter @sa/db migrate",
+    "db:seed": "corepack pnpm --filter @sa/db seed",
     "db:tunnel": "echo ssh -N -L 55432:localhost:5432 USER@VPS_IP"
   },
   "devDependencies": {

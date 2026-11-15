@@ -1,6 +1,6 @@
 -- Up Migration
 
--- Extensions are created by infra/server/10-postgres.sh as superuser.
+-- Extensions are created by infra/server/10-postgres-docker.sh (or -apt.sh) as superuser.
 -- These are no-ops when already present, and fail loudly if missing.
 create extension if not exists vector;
 create extension if not exists pgcrypto;

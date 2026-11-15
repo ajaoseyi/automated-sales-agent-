@@ -4,9 +4,9 @@
 #
 # Usage (as root on the VPS):
 #   sudo install -m 600 /dev/null /etc/sales-agent/db.env   # then edit it, see below
-#   sudo bash infra/server/10-postgres.sh
+#   sudo bash infra/server/10-postgres-apt.sh
 #
-# /etc/sales-agent/db.env must define (strong random passwords, `openssl rand -base64 24`):
+# /etc/sales-agent/db.env must define (strong random passwords, `openssl rand -hex 24` — hex so they need no URL-encoding):
 #   PROD_OWNER_PASSWORD=...   PROD_APP_PASSWORD=...
 #   DEV_OWNER_PASSWORD=...    DEV_APP_PASSWORD=...
 # Set CREATE_DEV_DBS=0 in that file to skip the dev/test databases.
