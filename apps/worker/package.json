@@ -1,0 +1,20 @@
+{
+  "name": "@sa/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/worker.mjs",
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@sa/db": "workspace:*",
+    "pg-boss": "^12.38.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

@@ -1,0 +1,40 @@
+import { PgBoss } from "pg-boss";
+import { createDb, PGBOSS_SCHEMA } from "@sa/db";
+import { loadEnv, requireEnv } from "@sa/db/env";
+import { buildHandlers } from "./handlers/index";
+
+loadEnv();
+
+async function main() {
+  const url = requireEnv("DATABASE_URL"); // app role, never the owner
+  const { db } = createDb(url, { max: 5 });
+  const boss = new PgBoss({
+    connectionString: url,
+    schema: PGBOSS_SCHEMA,
+    migrate: false, // schema + queues are installed by `pnpm db:migrate` as owner
+    createSchema: false,
+    max: 4,
+  });
+  boss.on("error", (e) => console.error("[worker] pg-boss error:", e.message));
+  await boss.start();
+
+  const handlers = buildHandlers(db);
+  for (const [queue, handler] of Object.entries(handlers)) {
+    await boss.work(queue, handler);
+  }
+  console.log(`[worker] started; handling ${Object.keys(handlers).length} queue(s): ${Object.keys(handlers).join(", ") || "none yet"}`);
+
+  const shutdown = async (sig: string) => {
+    console.log(`[worker] ${sig}: stopping`);
+    await boss.stop({ graceful: true, timeout: 20_000 });
+    await db.destroy();
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+}
+
+main().catch((e) => {
+  console.error("[worker] fatal:", e);
+  process.exit(1);
+});

@@ -8,3 +8,6 @@ dist/
 .data/
 coverage/
 .turbo/
+dist/
+*.tsbuildinfo
+next-env.d.ts

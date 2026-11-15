@@ -5,7 +5,10 @@
   "type": "module",
   "main": "src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./migrate": "./src/migrate.ts",
+    "./seed": "./src/seed/index.ts",
+    "./env": "./src/env.ts"
   },
   "scripts": {
     "migrate": "tsx src/cli/migrate.ts up",

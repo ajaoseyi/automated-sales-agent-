@@ -1,6 +1,6 @@
 import pg from "pg";
 import { Kysely, PostgresDialect, sql, type Transaction } from "kysely";
-import type { DB } from "./types.js";
+import type { DB } from "./types";
 
 // bigint (int8) -> string is pg's default; keep it (kobo amounts parsed explicitly).
 // numeric -> string likewise.

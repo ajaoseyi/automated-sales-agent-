@@ -1,6 +1,6 @@
-import { sql, type Db } from "../client.js";
-import { DEFAULT_ESCALATION_RULES, naira, newSandboxToken } from "../business.js";
-import { DEMO_BUSINESS_ID, demoBank, demoBusiness, demoLimits, demoProducts, demoUsers, demoZones } from "./demo.js";
+import { sql, type Db } from "../client";
+import { DEFAULT_ESCALATION_RULES, naira, newSandboxToken } from "../business";
+import { DEMO_BUSINESS_ID, demoBank, demoBusiness, demoLimits, demoProducts, demoUsers, demoZones } from "./demo";
 
 /**
  * (Re)create the fictional demo business. Runs as the OWNER role (bypasses RLS),

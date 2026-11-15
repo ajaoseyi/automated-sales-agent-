@@ -7,16 +7,16 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sql } from "kysely";
 import {
   createDb,
-  loadEnv,
   naira,
   removeMember,
   resolveSandboxToken,
   withSystem,
   withTenant,
   type Db,
-} from "../src/index.js";
-import { migrate } from "../src/migrate.js";
-import { DEMO_BUSINESS_ID as A, demoUsers, seedDemo } from "../src/seed/index.js";
+} from "../src/index";
+import { loadEnv } from "../src/env";
+import { migrate } from "../src/migrate";
+import { DEMO_BUSINESS_ID as A, demoUsers, seedDemo } from "../src/seed/index";
 
 loadEnv();
 const APP_URL = process.env.TEST_DATABASE_URL;

@@ -1,6 +1,6 @@
-import { createDb } from "../client.js";
-import { loadEnv, requireEnv } from "../env.js";
-import { seedDemo } from "../seed/index.js";
+import { createDb } from "../client";
+import { loadEnv, requireEnv } from "../env";
+import { seedDemo } from "../seed/index";
 
 loadEnv();
 const { db } = createDb(requireEnv("DATABASE_OWNER_URL"), { max: 2 });

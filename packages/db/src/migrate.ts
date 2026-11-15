@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import pg from "pg";
 import { runner } from "node-pg-migrate";
 import { PgBoss } from "pg-boss";
-import { PGBOSS_SCHEMA, QUEUES } from "./jobs.js";
+import { PGBOSS_SCHEMA, QUEUES } from "./jobs";
 
 export const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations");
 

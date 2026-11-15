@@ -1,5 +1,5 @@
-import { migrate } from "../migrate.js";
-import { requireEnv } from "../env.js";
+import { migrate } from "../migrate";
+import { requireEnv } from "../env";
 
 const direction = (process.argv[2] ?? "up") as "up" | "down";
 if (direction !== "up" && direction !== "down") {

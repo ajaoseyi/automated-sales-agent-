@@ -1,5 +1,5 @@
 // Fictional demo business. Every name, number and account here is made up.
-import { naira } from "../business.js";
+import { naira } from "../business";
 
 export const DEMO_BUSINESS_ID = "00000000-0000-4000-8000-00000000d3e0";
 

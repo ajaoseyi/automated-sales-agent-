@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { sql, withUser, type Db, type Tx } from "./client.js";
+import { sql, withUser, type Db, type Tx } from "./client";
 
 /** Default escalation rules every business starts with (each toggleable). */
 export const DEFAULT_ESCALATION_RULES = [

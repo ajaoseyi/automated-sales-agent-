@@ -1,0 +1,26 @@
+import type { NextConfig } from "next";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { config as loadDotenv } from "dotenv";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+// Dev/build only: load the repo-root .env.local. In production systemd injects
+// env from /etc/sales-agent/app.env; nothing reads env files at runtime, so no
+// secrets file is ever traced into the standalone build.
+for (const f of [".env.local", ".env"]) {
+  const p = join(root, f);
+  if (existsSync(p)) loadDotenv({ path: p, quiet: true });
+}
+
+const config: NextConfig = {
+  // Small self-contained build for the VPS (no dev deps / build caches on the server).
+  output: "standalone",
+  outputFileTracingRoot: root,
+  transpilePackages: ["@sa/db"],
+  serverExternalPackages: ["pg", "pg-boss"],
+  poweredByHeader: false,
+};
+
+export default config;
