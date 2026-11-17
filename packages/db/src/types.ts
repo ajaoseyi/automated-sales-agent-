@@ -51,6 +51,7 @@ export interface BusinessesTable {
   mission: string | null;
   identity: Json<Record<string, unknown>>;
   data_key_encrypted: Buffer | null;
+  onboarding_completed_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }

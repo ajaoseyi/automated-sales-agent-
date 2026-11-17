@@ -36,6 +36,7 @@ export async function seedDemo(ownerDb: Db, opts: { ownerEmail?: string } = {}):
         vision: demoBusiness.vision,
         mission: demoBusiness.mission,
         identity: JSON.stringify(demoBusiness.identity),
+        onboarding_completed_at: new Date(),
       })
       .execute();
 
