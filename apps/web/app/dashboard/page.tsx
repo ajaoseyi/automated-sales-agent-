@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { asUser, requireUser } from "@/lib/session";
 import { createBusinessAction } from "./actions";
-import { SignOut } from "./SignOut";
+import { TopBar } from "@/components/TopBar";
 
 export const dynamic = "force-dynamic";
 
@@ -19,10 +19,7 @@ export default async function Dashboard() {
 
   return (
     <>
-      <header className="topbar">
-        <strong>Sales Agent</strong>
-        <div className="row"><span className="muted">{user.email}</span><SignOut /></div>
-      </header>
+      <TopBar email={user.email} />
       <main className="container">
         <div className="card">
           <h1>Your businesses</h1>

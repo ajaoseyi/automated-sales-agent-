@@ -30,6 +30,24 @@ export async function requireMember(businessId: string) {
   return { user, role: m.role as MemberRole };
 }
 
+export const canEdit = (role: MemberRole) => role === "owner" || role === "admin";
+
+/**
+ * For mutations. RLS is still the real guard, but an UPDATE that RLS filters out
+ * just affects 0 rows silently; this turns that into a clear "not allowed".
+ */
+export async function requireEditor(businessId: string) {
+  const m = await requireMember(businessId);
+  if (!canEdit(m.role)) throw new NotAllowedError();
+  return m;
+}
+
+export class NotAllowedError extends Error {
+  constructor() {
+    super("Only the owner or an admin can change this.");
+  }
+}
+
 /** Run DB work as the signed-in user inside one business (RLS applies). */
 export async function tenant<T>(businessId: string, fn: (trx: Tx) => Promise<T>) {
   const { user } = await requireMember(businessId);

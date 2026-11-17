@@ -11,5 +11,5 @@ export async function createBusinessAction(formData: FormData) {
   const user = await requireUser();
   const input = Input.parse({ name: formData.get("name"), category: formData.get("category") || undefined });
   const id = await createBusiness(getDb(), user.id, input);
-  redirect(`/b/${id}`);
+  redirect(`/b/${id}/onboarding/basics`);
 }

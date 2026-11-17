@@ -12,10 +12,12 @@
   },
   "dependencies": {
     "@sa/db": "workspace:*",
+    "@sa/storage": "workspace:*",
     "better-auth": "^1.7.22",
     "kysely": "^0.29.9",
     "next": "^16.4.6",
     "pg": "^8.23.1",
+    "pg-boss": "^12.38.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "resend": "^6.38.0",

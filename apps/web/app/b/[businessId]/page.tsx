@@ -1,30 +1,36 @@
 import Link from "next/link";
-import { requireMember, tenant } from "@/lib/session";
+import { doneCount, firstOpenStep, getProgress, TOTAL_REQUIRED } from "@/lib/onboarding";
+import { canEdit, requireMember, tenant } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-export default async function BusinessOverview({ params }: { params: Promise<{ businessId: string }> }) {
+export default async function BusinessOverview({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ businessId: string }>;
+  searchParams: Promise<{ onboarded?: string }>;
+}) {
   const { businessId } = await params;
+  const { onboarded } = await searchParams;
   const { role } = await requireMember(businessId);
 
   // Every query below runs under RLS for this user + business; no business_id filter needed.
   const data = await tenant(businessId, async (trx) => {
-    const business = await trx.selectFrom("businesses").select(["name", "category", "about"]).executeTakeFirstOrThrow();
-    const count = async (t: "products" | "delivery_zones" | "conversations" | "documents" | "memberships") =>
-      Number((await trx.selectFrom(t).select((eb) => eb.fn.countAll<string>().as("n")).executeTakeFirstOrThrow()).n);
-    return {
-      business,
-      products: await count("products"),
-      zones: await count("delivery_zones"),
-      conversations: await count("conversations"),
-      documents: await count("documents"),
-      team: await count("memberships"),
-    };
+    const business = await trx.selectFrom("businesses").select(["name", "category", "about"]).where("id", "=", businessId).executeTakeFirstOrThrow();
+    // businesses and memberships are also readable for the user's OTHER businesses (to list them), so filter by id.
+    const count = async (t: "conversations" | "memberships") =>
+      Number((await trx.selectFrom(t).where("business_id", "=", businessId).select((eb) => eb.fn.countAll<string>().as("n")).executeTakeFirstOrThrow()).n);
+    return { business, progress: await getProgress(trx, businessId), conversations: await count("conversations"), team: await count("memberships") };
   });
+  const p = data.progress;
+  const done = doneCount(p);
+  const setup = `/b/${businessId}/onboarding`;
 
   return (
     <main className="container">
-      <p><Link href="/dashboard">← All businesses</Link></p>
+      <p className="crumbs"><Link href="/dashboard">← All businesses</Link></p>
+      {onboarded && <p className="notice" role="status">Setup complete. Your sales agent now has what it needs to start.</p>}
       <div className="card">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <h1>{data.business.name}</h1>
@@ -33,16 +39,35 @@ export default async function BusinessOverview({ params }: { params: Promise<{ b
         <p className="muted">{data.business.category}</p>
         {data.business.about && <p>{data.business.about}</p>}
       </div>
+
+      {!p.completedAt ? (
+        <div className="card setup-card">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div>
+              <h2>Set up your sales agent</h2>
+              <p className="muted small">{done} of {TOTAL_REQUIRED} steps done</p>
+            </div>
+            <Link href={`${setup}/${firstOpenStep(p)}`} className="button">{done === 0 ? "Start setup" : "Continue setup"}</Link>
+          </div>
+          <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={TOTAL_REQUIRED} aria-valuenow={done} aria-label="Setup progress">
+            <span style={{ width: `${(done / TOTAL_REQUIRED) * 100}%` }} />
+          </div>
+        </div>
+      ) : null}
+
       <div className="card">
-        <h2>At a glance</h2>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <h2>At a glance</h2>
+          {p.completedAt && <Link href={`${setup}/basics`} className="small">{canEdit(role) ? "Edit business profile" : "View business profile"}</Link>}
+        </div>
         <div className="stats">
-          <div className="stat"><strong>{data.products}</strong>products</div>
-          <div className="stat"><strong>{data.zones}</strong>delivery zones</div>
-          <div className="stat"><strong>{data.documents}</strong>documents</div>
+          <Link className="stat" href={`${setup}/products`}><strong>{p.counts.products}</strong>products</Link>
+          <Link className="stat" href={`${setup}/delivery`}><strong>{p.counts.zones}</strong>delivery areas</Link>
+          <Link className="stat" href={`${setup}/protocols`}><strong>{p.counts.answers}</strong>situations answered</Link>
+          <Link className="stat" href={`${setup}/protocols`}><strong>{p.counts.documents}</strong>documents</Link>
           <div className="stat"><strong>{data.conversations}</strong>conversations</div>
           <div className="stat"><strong>{data.team}</strong>team members</div>
         </div>
-        <p className="muted" style={{ marginTop: 16 }}>Profile form, uploads and the readiness score arrive in Milestones 2–4.</p>
       </div>
     </main>
   );

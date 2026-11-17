@@ -13,13 +13,15 @@ for (const f of [".env.local", ".env"]) {
   const p = join(root, f);
   if (existsSync(p)) loadDotenv({ path: p, quiet: true });
 }
+// Local (dev-only) encrypted file store lives at the repo root, not under apps/web.
+process.env.STORAGE_LOCAL_DIR ??= join(root, ".data", "storage");
 
 const config: NextConfig = {
   // Small self-contained build for the VPS (no dev deps / build caches on the server).
   output: "standalone",
   outputFileTracingRoot: root,
-  transpilePackages: ["@sa/db"],
-  serverExternalPackages: ["pg", "pg-boss"],
+  transpilePackages: ["@sa/db", "@sa/storage"],
+  serverExternalPackages: ["pg", "pg-boss", "@aws-sdk/client-s3"],
   poweredByHeader: false,
 };
 

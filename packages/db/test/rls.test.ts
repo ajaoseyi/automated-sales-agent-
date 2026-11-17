@@ -177,6 +177,49 @@ describe.skipIf(!APP_URL || !OWNER_URL)("row-level security", () => {
     });
   });
 
+  // ------------------------------------------------------- onboarding (M2)
+  it("team members cannot add products, zones, documents or protocol answers", async () => {
+    const asTeam = <T,>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(app, { userId: A_TEAM, businessId: A }, fn);
+    await expect(asTeam((trx) => trx.insertInto("products").values({ business_id: A, name: "x", price_kobo: 1 }).execute())).rejects.toThrow(/row-level security/);
+    await expect(asTeam((trx) => trx.insertInto("delivery_zones").values({ business_id: A, zone: "x", fee_kobo: 1 }).execute())).rejects.toThrow(/row-level security/);
+    await expect(asTeam((trx) => trx.insertInto("documents").values({
+      business_id: A, storage_path: `${A}/x`, original_name: "x.txt", type: "txt", mime_type: "text/plain", size_bytes: 1,
+    }).execute())).rejects.toThrow(/row-level security/);
+    await expect(asTeam((trx) => trx.insertInto("profile_versions").values({ business_id: A, version: 99, status: "draft" }).execute())).rejects.toThrow(/row-level security/);
+    const del = await asTeam((trx) => trx.deleteFrom("delivery_zones").executeTakeFirst());
+    expect(Number(del.numDeletedRows)).toBe(0);
+  });
+
+  it("an admin can save onboarding answers as draft form cards, one per situation", async () => {
+    const asAdmin = <T,>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(app, { userId: A_ADMIN, businessId: A }, fn);
+    const versionId = await asAdmin(async (trx) => {
+      const v = await trx.insertInto("profile_versions").values({ business_id: A, version: 1, status: "draft" }).returning("id").executeTakeFirstOrThrow();
+      const card = { business_id: A, profile_version_id: v.id, situation_key: "refund_request", title: "Refund", source: "form" as const, status: "draft" as const };
+      await trx.insertInto("protocol_cards").values({ ...card, owner_words: "3 days", rule_summary: "3 days" }).execute();
+      await trx.insertInto("protocol_cards").values({ ...card, owner_words: "7 days", rule_summary: "7 days" })
+        .onConflict((oc) => oc.columns(["profile_version_id", "situation_key"]).where("source", "=", "form").doUpdateSet({ owner_words: "7 days" }))
+        .execute();
+      return v.id;
+    });
+    const rows = await asAdmin((trx) => trx.selectFrom("protocol_cards").select("owner_words").where("profile_version_id", "=", versionId).execute());
+    expect(rows).toEqual([{ owner_words: "7 days" }]);
+    // Only one draft version per business.
+    await expect(asAdmin((trx) => trx.insertInto("profile_versions").values({ business_id: A, version: 2, status: "draft" }).execute()))
+      .rejects.toThrow(/profile_versions_one_draft/);
+  });
+
+  it("documents of one business are invisible to another business's owner", async () => {
+    await withTenant(app, { userId: A_OWNER, businessId: A }, (trx) =>
+      trx.insertInto("documents").values({
+        business_id: A, storage_path: `${A}/00000000-0000-4000-8000-000000000001`, original_name: "a-policy.txt", type: "txt", mime_type: "text/plain", size_bytes: 10,
+      }).execute(),
+    );
+    const seenByB = await withTenant(app, { userId: B_OWNER, businessId: A }, (trx) => trx.selectFrom("documents").selectAll().execute());
+    expect(seenByB).toHaveLength(0);
+    const seenByBOwn = await withTenant(app, { userId: B_OWNER, businessId: B }, (trx) => trx.selectFrom("documents").selectAll().execute());
+    expect(seenByBOwn).toHaveLength(0);
+  });
+
   it("only the owner can change bank details, and each change is audited", async () => {
     const byAdmin = await withTenant(app, { userId: A_ADMIN, businessId: A }, (trx) =>
       trx.updateTable("bank_details").set({ account_number: "1111111111" }).executeTakeFirst(),

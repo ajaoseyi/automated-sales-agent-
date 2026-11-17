@@ -1,0 +1,26 @@
+import "server-only";
+import { PgBoss } from "pg-boss";
+import { PGBOSS_SCHEMA, QUEUES, type BusinessJob } from "@sa/db";
+
+// The web app only enqueues; it never works jobs. One client, started lazily
+// and cached across dev hot reloads.
+const g = globalThis as unknown as { __saBoss?: Promise<PgBoss> };
+
+function boss(): Promise<PgBoss> {
+  g.__saBoss ??= (async () => {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set");
+    const b = new PgBoss({ connectionString: url, schema: PGBOSS_SCHEMA, migrate: false, createSchema: false, supervise: false, schedule: false, max: 2 });
+    b.on("error", (e) => console.error("[web] pg-boss error:", e.message));
+    await b.start();
+    return b;
+  })().catch((e) => {
+    g.__saBoss = undefined;
+    throw e;
+  });
+  return g.__saBoss;
+}
+
+export async function enqueueExtractDocument(job: BusinessJob & { documentId: string }) {
+  return (await boss()).send(QUEUES.extractDocument.name, job, { singletonKey: job.documentId });
+}
