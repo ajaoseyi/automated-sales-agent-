@@ -1,4 +1,4 @@
-import { sql, type BusinessJob, type Db, type DocumentExtraction, type Tx } from "@sa/db";
+import { draftVersionId, type BusinessJob, type Db, type DocumentExtraction, type Tx } from "@sa/db";
 import { businessHandler } from "../handler";
 import { mergeProfile } from "../extract/merge";
 
@@ -18,16 +18,18 @@ export function mergeProfileHandler(db: Db) {
 }
 
 export async function merge(trx: Tx, businessId: string) {
-  const versionId = await draftVersion(trx, businessId);
+  const versionId = await draftVersionId(trx, businessId);
 
   const situations = await trx.selectFrom("situations").select(["key", "situation", "is_supporting"]).orderBy("sort_order").execute();
-  const form = await trx
+  const own = await trx
     .selectFrom("protocol_cards")
-    .select("situation_key")
+    .select(["situation_key", "source"])
     .where("profile_version_id", "=", versionId)
-    .where("source", "=", "form")
+    .where("source", "in", ["form", "interview"])
+    .where("status", "!=", "rejected")
     .where("situation_key", "is not", null)
     .execute();
+  const version = await trx.selectFrom("profile_versions").select("skipped_situations").where("id", "=", versionId).executeTakeFirstOrThrow();
   const docs = await trx
     .selectFrom("documents")
     .select(["id", "original_name", "extraction"])
@@ -37,14 +39,17 @@ export async function merge(trx: Tx, businessId: string) {
     .execute();
   const reviewed = await trx
     .selectFrom("protocol_cards")
-    .select(["source_ref", "situation_key", "rule_summary"])
+    .select(["source_ref", "situation_key", "owner_words"])
+    .where("profile_version_id", "=", versionId)
     .where("source", "=", "document")
     .where("status", "!=", "draft")
     .execute();
 
   const result = mergeProfile({
     situations,
-    formKeys: new Set(form.map((f) => f.situation_key!)),
+    formKeys: new Set(own.filter((c) => c.source === "form").map((c) => c.situation_key!)),
+    interviewKeys: new Set(own.filter((c) => c.source === "interview").map((c) => c.situation_key!)),
+    skipped: new Set(version.skipped_situations),
     docs: docs.map((d) => ({ id: d.id, name: d.original_name, extraction: d.extraction as DocumentExtraction })),
     reviewed,
   });
@@ -66,20 +71,4 @@ export async function merge(trx: Tx, businessId: string) {
     .where("id", "=", versionId)
     .execute();
   return { versionId, ...result };
-}
-
-/** The business's draft profile version, created if missing (safe against a concurrent create). */
-async function draftVersion(trx: Tx, businessId: string): Promise<string> {
-  const found = await trx.selectFrom("profile_versions").select("id").where("status", "=", "draft").executeTakeFirst();
-  if (found) return found.id;
-  await trx
-    .insertInto("profile_versions")
-    .values({
-      business_id: businessId,
-      version: sql<number>`app.next_profile_version(${businessId}::uuid)`,
-      status: "draft",
-    })
-    .onConflict((oc) => oc.column("business_id").where("status", "=", "draft").doNothing())
-    .execute();
-  return (await trx.selectFrom("profile_versions").select("id").where("status", "=", "draft").executeTakeFirstOrThrow()).id;
 }

@@ -44,12 +44,16 @@ export function mergeProfile(input: {
   situations: MergeSituation[];
   /** Situation keys the owner answered in the onboarding form. */
   formKeys: Set<string>;
+  /** Situation keys answered in the interview, and ones the owner skipped. */
+  interviewKeys?: Set<string>;
+  skipped?: Set<string>;
   docs: MergeDoc[];
   /** Cards already reviewed (approved/rejected) — don't recreate duplicates of them. */
-  reviewed?: { source_ref: string | null; situation_key: string | null; rule_summary: string }[];
+  reviewed?: { source_ref: string | null; situation_key: string | null; owner_words: string }[];
 }): MergeResult {
   const names = new Map(input.situations.map((s) => [s.key, s.situation]));
-  const reviewed = new Set((input.reviewed ?? []).map((r) => `${r.source_ref}|${r.situation_key}|${norm(r.rule_summary)}`));
+  // Keyed on the source quote (owner_words), which survives the owner rewording a rule.
+  const reviewed = new Set((input.reviewed ?? []).map((r) => `${r.source_ref}|${r.situation_key}|${norm(r.owner_words)}`));
   const seen = new Set<string>();
   const cards: CardDraft[] = [];
   /** situation key -> documents that cover it, split by kind */
@@ -63,7 +67,7 @@ export function mergeProfile(input: {
     ];
     for (const r of items) {
       const dedupe = `${r.key ?? norm(r.title)}|${norm(r.rule)}`;
-      if (seen.has(dedupe) || reviewed.has(`${d.id}|${r.key}|${norm(r.rule)}`)) continue;
+      if (seen.has(dedupe) || reviewed.has(`${d.id}|${r.key}|${norm(r.evidence)}`)) continue;
       seen.add(dedupe);
       cards.push({
         situation_key: r.key,
@@ -90,7 +94,7 @@ export function mergeProfile(input: {
   const chat = [...input.docs].reverse().find((d) => d.extraction.kind === "chat" && d.extraction.tone);
   const tone = chat?.extraction.tone ? { summary: describeTone(chat.extraction.tone), profile: { ...chat.extraction.tone, source: chat.name } } : null;
 
-  const coverage = computeCoverage(input.situations, { formKeys: input.formKeys, docs: fromDocs });
+  const coverage = computeCoverage(input.situations, { formKeys: input.formKeys, interviewKeys: input.interviewKeys, skipped: input.skipped, docs: fromDocs });
   return { cards, faqs, tone, coverage };
 }
 

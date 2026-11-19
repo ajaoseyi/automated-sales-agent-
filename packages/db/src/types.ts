@@ -160,9 +160,10 @@ export interface ProfileVersionsTable {
   tone_summary: string | null;
   tone_profile: Json | null;
   faqs: Json<Array<{ q: string; a: string }>>;
-  coverage: Json<Record<string, { status: "covered" | "partial" | "missing"; reason: string }>>;
+  coverage: Json<Record<string, { status: "covered" | "partial" | "skipped" | "missing"; reason: string }>>;
   approved_by: string | null;
   approved_at: Timestamp | null;
+  skipped_situations: Generated<string[]>;
   created_at: Generated<Timestamp>;
 }
 
@@ -216,6 +217,8 @@ export interface InterviewSessionsTable {
   queue: Generated<string[]>;
   current_situation: string | null;
   followups_used: Generated<number>;
+  skipped: Generated<string[]>;
+  last_error: string | null;
   created_by: string | null;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;

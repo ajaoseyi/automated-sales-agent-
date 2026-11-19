@@ -208,3 +208,49 @@ export function parseJsonReply(text: string): unknown {
   if (start < 0 || end <= start) throw new Error("No JSON in reply");
   return JSON.parse(text.slice(start, end + 1));
 }
+
+// ---------------------------------------------------------------- embeddings
+/** The embedding target from LLM_EMBEDDING ("<provider>:<model>"), or null if unset / no key. */
+export function embeddingModel(): { provider: Provider; model: string; dims: number } | null {
+  const spec = process.env.LLM_EMBEDDING?.trim();
+  if (!spec) return null;
+  const i = spec.indexOf(":");
+  const provider = spec.slice(0, i) as Provider;
+  if (!PROVIDERS[provider] || !process.env[PROVIDERS[provider].key]) return null;
+  return { provider, model: spec.slice(i + 1), dims: Number(process.env.LLM_EMBEDDING_DIMENSIONS || 768) };
+}
+
+/**
+ * Embed texts with the configured model (OpenAI-compatible /embeddings).
+ * Same data rule as chat: only when ALLOW_REAL_DATA_ON_FREE_TIER=true.
+ * Returns one vector per input, each LLM_EMBEDDING_DIMENSIONS long.
+ */
+export async function embed(texts: string[], opts: { timeoutMs?: number } = {}): Promise<{ model: string; vectors: number[][] }> {
+  const m = embeddingModel();
+  if (!m || process.env.ALLOW_REAL_DATA_ON_FREE_TIER !== "true") throw new Error("No embedding model is available.");
+  if (!texts.length) return { model: `${m.provider}:${m.model}`, vectors: [] };
+  const p = PROVIDERS[m.provider];
+  const base = (process.env[p.baseUrl] || p.defaultBase).replace(/\/$/, "");
+  const gen = startGeneration("embed", { model: m.model, input: { count: texts.length }, metadata: { provider: m.provider } });
+  try {
+    const res = await fetch(`${base}/embeddings`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${process.env[p.key]}` },
+      body: JSON.stringify({ model: m.model, input: texts, dimensions: m.dims }),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+    });
+    if (!res.ok) throw new Error(`${m.provider} embeddings ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
+    const json = (await res.json()) as { data?: { embedding: number[]; index?: number }[] };
+    const rows = [...(json.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    if (rows.length !== texts.length) throw new Error(`expected ${texts.length} embeddings, got ${rows.length}`);
+    const vectors = rows.map((r) => r.embedding);
+    if (vectors.some((v) => v.length !== m.dims)) throw new Error(`embedding size ${vectors[0]?.length} ≠ LLM_EMBEDDING_DIMENSIONS ${m.dims}`);
+    gen.update({ output: { count: vectors.length, dims: m.dims } });
+    return { model: `${m.provider}:${m.model}`, vectors };
+  } catch (e) {
+    gen.update({ level: "ERROR", statusMessage: e instanceof Error ? e.message : String(e) });
+    throw e;
+  } finally {
+    gen.end();
+  }
+}
