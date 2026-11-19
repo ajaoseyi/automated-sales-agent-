@@ -80,3 +80,4 @@ export async function seedDemo(ownerDb: Db, opts: { ownerEmail?: string } = {}):
 }
 
 export { DEMO_BUSINESS_ID, demoUsers };
+export { seedCarlot, CARLOT_BUSINESS_ID } from "./carlot-seed";

@@ -1,4 +1,5 @@
-import type { Db } from "@sa/db";
+import { QUEUES, type Db } from "@sa/db";
+import { agentTurnHandler } from "./agent-turn";
 
 /**
  * Queue name -> handler. Handlers are added per milestone:
@@ -6,6 +7,8 @@ import type { Db } from "@sa/db";
  */
 export type HandlerMap = Record<string, (jobs: any[]) => Promise<void>>;
 
-export function buildHandlers(_db: Db): HandlerMap {
-  return {};
+export function buildHandlers(db: Db): HandlerMap {
+  return {
+    [QUEUES.agentTurn.name]: agentTurnHandler(db),
+  };
 }

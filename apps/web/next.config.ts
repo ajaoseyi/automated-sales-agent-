@@ -20,8 +20,8 @@ const config: NextConfig = {
   // Small self-contained build for the VPS (no dev deps / build caches on the server).
   output: "standalone",
   outputFileTracingRoot: root,
-  transpilePackages: ["@sa/db", "@sa/storage"],
-  serverExternalPackages: ["pg", "pg-boss", "@aws-sdk/client-s3"],
+  transpilePackages: ["@sa/db", "@sa/llm", "@sa/mcp", "@sa/storage", "@sa/whatsapp"],
+  serverExternalPackages: ["pg", "pg-boss", "@aws-sdk/client-s3", "@modelcontextprotocol/sdk"],
   poweredByHeader: false,
 };
 

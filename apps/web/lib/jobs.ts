@@ -24,3 +24,12 @@ function boss(): Promise<PgBoss> {
 export async function enqueueExtractDocument(job: BusinessJob & { documentId: string }) {
   return (await boss()).send(QUEUES.extractDocument.name, job, { singletonKey: job.documentId });
 }
+
+/**
+ * Queue an agent reply. The short delay lets a customer's burst of messages
+ * ("hi" / "how much" / "for the red one") land before the agent answers; the
+ * worker only replies to the latest inbound message in the conversation.
+ */
+export async function enqueueAgentTurn(job: BusinessJob & { conversationId: string; messageId: string }) {
+  return (await boss()).send(QUEUES.agentTurn.name, job, { singletonKey: job.messageId, startAfter: 3 });
+}

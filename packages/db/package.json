@@ -14,6 +14,9 @@
     "migrate": "tsx src/cli/migrate.ts up",
     "migrate:down": "tsx src/cli/migrate.ts down",
     "seed": "tsx src/cli/seed.ts",
+    "seed:carlot": "tsx src/cli/seed-carlot.ts",
+    "link-whatsapp": "tsx src/cli/link-whatsapp.ts",
+    "reset-conversation": "tsx src/cli/reset-conversation.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

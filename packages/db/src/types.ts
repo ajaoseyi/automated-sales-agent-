@@ -46,6 +46,7 @@ export interface BusinessesTable {
   category: string | null;
   locations: Generated<string[]>;
   hours: Json<Record<string, string>>;
+  where_when: string | null;
   about: string | null;
   vision: string | null;
   mission: string | null;
@@ -74,6 +75,21 @@ export interface ProductsTable {
   description: string | null;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
+}
+
+export interface ProductImagesTable {
+  id: Generated<string>;
+  business_id: string;
+  product_id: string;
+  storage_path: string;
+  mime_type: "image/jpeg" | "image/png";
+  size_bytes: number;
+  position: Generated<number>;
+  uploaded_by: string | null;
+  wa_media_id: string | null;
+  wa_media_phone_number_id: string | null;
+  wa_media_uploaded_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
 }
 
 export interface DeliveryZonesTable {
@@ -209,11 +225,72 @@ export interface ConversationsTable {
   business_id: string;
   customer_id: string;
   channel: string;
+  channel_account_id: string | null;
   status: Generated<ConversationStatus>;
   assigned_to: string | null;
   summary: string | null;
   escalation_reason: string | null;
   last_message_at: Generated<Timestamp>;
+  created_at: Generated<Timestamp>;
+}
+
+export type ChannelProvider = "whatsapp_cloud";
+export type ChannelAccountMode = "api_only" | "coexistence" | "test";
+
+export interface ChannelAccountsTable {
+  id: Generated<string>;
+  business_id: string;
+  provider: Generated<ChannelProvider>;
+  external_id: string;
+  waba_id: string | null;
+  display_number: string | null;
+  label: string | null;
+  mode: Generated<ChannelAccountMode>;
+  status: Generated<"active" | "disabled">;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface McpConnectionsTable {
+  id: Generated<string>;
+  business_id: string;
+  name: string;
+  url: string;
+  auth_token_encrypted: Buffer | null;
+  status: Generated<"active" | "disabled">;
+  server_name: string | null;
+  server_instructions: string | null;
+  last_checked_at: Timestamp | null;
+  last_error: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface McpToolsTable {
+  id: Generated<string>;
+  business_id: string;
+  connection_id: string;
+  name: string;
+  title: string | null;
+  description: Generated<string>;
+  input_schema: Json<Record<string, unknown>>;
+  read_only: Generated<boolean>;
+  definition_hash: string;
+  enabled: Generated<boolean>;
+  approved_hash: string | null;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface ToolCallsTable {
+  id: Generated<string>;
+  business_id: string;
+  conversation_id: string | null;
+  connection_id: string | null;
+  tool_name: string;
+  arguments: Json<Record<string, unknown>>;
+  ok: boolean;
+  result_preview: string | null;
+  duration_ms: number;
   created_at: Generated<Timestamp>;
 }
 
@@ -306,6 +383,7 @@ export interface DB {
   businesses: BusinessesTable;
   memberships: MembershipsTable;
   products: ProductsTable;
+  product_images: ProductImagesTable;
   delivery_zones: DeliveryZonesTable;
   business_limits: BusinessLimitsTable;
   bank_details: BankDetailsTable;
@@ -317,6 +395,10 @@ export interface DB {
   interview_sessions: InterviewSessionsTable;
   interview_messages: InterviewMessagesTable;
   customers: CustomersTable;
+  channel_accounts: ChannelAccountsTable;
+  mcp_connections: McpConnectionsTable;
+  mcp_tools: McpToolsTable;
+  tool_calls: ToolCallsTable;
   conversations: ConversationsTable;
   messages: MessagesTable;
   orders: OrdersTable;
@@ -332,3 +414,6 @@ export type NewProduct = Insertable<ProductsTable>;
 export type ProductUpdate = Updateable<ProductsTable>;
 export type Conversation = Selectable<ConversationsTable>;
 export type Message = Selectable<MessagesTable>;
+export type ChannelAccount = Selectable<ChannelAccountsTable>;
+export type McpConnection = Selectable<McpConnectionsTable>;
+export type McpTool = Selectable<McpToolsTable>;

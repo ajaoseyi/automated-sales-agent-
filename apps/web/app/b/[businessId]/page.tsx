@@ -21,7 +21,18 @@ export default async function BusinessOverview({
     // businesses and memberships are also readable for the user's OTHER businesses (to list them), so filter by id.
     const count = async (t: "conversations" | "memberships") =>
       Number((await trx.selectFrom(t).where("business_id", "=", businessId).select((eb) => eb.fn.countAll<string>().as("n")).executeTakeFirstOrThrow()).n);
-    return { business, progress: await getProgress(trx, businessId), conversations: await count("conversations"), team: await count("memberships") };
+    const liveTools = Number(
+      (await trx
+        .selectFrom("mcp_tools")
+        .innerJoin("mcp_connections", "mcp_connections.id", "mcp_tools.connection_id")
+        .where("mcp_connections.status", "=", "active")
+        .where("mcp_tools.enabled", "=", true)
+        .where("mcp_tools.read_only", "=", true)
+        .whereRef("mcp_tools.approved_hash", "=", "mcp_tools.definition_hash")
+        .select((eb) => eb.fn.countAll<string>().as("n"))
+        .executeTakeFirstOrThrow()).n,
+    );
+    return { business, progress: await getProgress(trx, businessId), conversations: await count("conversations"), team: await count("memberships"), liveTools };
   });
   const p = data.progress;
   const done = doneCount(p);
@@ -67,6 +78,7 @@ export default async function BusinessOverview({
           <Link className="stat" href={`${setup}/protocols`}><strong>{p.counts.documents}</strong>documents</Link>
           <div className="stat"><strong>{data.conversations}</strong>conversations</div>
           <div className="stat"><strong>{data.team}</strong>team members</div>
+          <Link className="stat" href={`/b/${businessId}/connections`}><strong>{data.liveTools}</strong>live lookups</Link>
         </div>
       </div>
     </main>

@@ -8,7 +8,10 @@ import { canEdit, requireMember, tenant } from "@/lib/session";
 import { finishOnboarding, saveBasics, saveHandoff, saveProducts, saveProtocols, saveZones } from "../actions";
 import { DocumentsPanel } from "../_steps/DocumentsPanel";
 import { ProductsEditor } from "../_steps/ProductsEditor";
+import { ProductPhotos } from "../_steps/ProductPhotos";
 import { ZonesEditor } from "../_steps/ZonesEditor";
+import { WhereWhenField } from "../_steps/WhereWhenField";
+import { whereWhenToText, type Day } from "@/lib/where-when";
 
 export const dynamic = "force-dynamic";
 
@@ -20,8 +23,6 @@ const INTRO: Record<StepKey, string> = {
   handoff: "When the agent should stop and hand the chat to a person, and who to alert.",
   review: "Check everything is in place before your agent goes live.",
 };
-
-const DAYS = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]] as const;
 
 export default async function OnboardingStep({ params }: { params: Promise<{ businessId: string; step: string }> }) {
   const { businessId, step } = await params;
@@ -48,7 +49,7 @@ export default async function OnboardingStep({ params }: { params: Promise<{ bus
   switch (step) {
     case "basics": {
       const id = (business.identity ?? {}) as Record<string, string | undefined>;
-      const hours = (business.hours ?? {}) as Record<string, string | undefined>;
+      const hours = (business.hours ?? {}) as Partial<Record<Day, string>>;
       body = (
         <StepForm action={saveBasics.bind(null, businessId)} {...formProps}>
           <section className="stack">
@@ -65,18 +66,12 @@ export default async function OnboardingStep({ params }: { params: Promise<{ bus
           </section>
           <section className="stack">
             <h3>Where and when</h3>
-            <Area id="locations" label="Locations" defaultValue={business.locations.join("\n")} rows={2} hint="One address or area per line." />
-            <fieldset className="bare">
-              <legend className="label">Opening hours</legend>
-              <div className="hours">
-                {DAYS.map(([k, label]) => (
-                  <div key={k} className="hours-row">
-                    <label htmlFor={`hours_${k}`}>{label}</label>
-                    <input id={`hours_${k}`} name={`hours_${k}`} defaultValue={hours[k] ?? ""} placeholder={k === "sun" ? "closed" : "09:00-18:00"} maxLength={40} />
-                  </div>
-                ))}
-              </div>
-            </fieldset>
+            <WhereWhenField
+              businessId={businessId}
+              readOnly={readOnly}
+              initialText={business.where_when ?? whereWhenToText(business.locations, hours)}
+              initial={{ locations: business.locations, hours }}
+            />
           </section>
           <section className="stack">
             <h3>Your sales agent</h3>
@@ -93,16 +88,26 @@ export default async function OnboardingStep({ params }: { params: Promise<{ bus
     }
 
     case "products": {
-      const rows = await tenant(businessId, (trx) =>
-        trx.selectFrom("products").select(["id", "name", "variant", "price_kobo", "in_stock", "description"]).orderBy("created_at").orderBy("name").execute(),
-      );
+      const { rows, images } = await tenant(businessId, async (trx) => ({
+        rows: await trx.selectFrom("products").select(["id", "name", "variant", "price_kobo", "in_stock", "description"]).orderBy("created_at").orderBy("name").execute(),
+        images: await trx.selectFrom("product_images").select(["id", "product_id"]).orderBy("position").orderBy("created_at").execute(),
+      }));
       body = (
-        <StepForm action={saveProducts.bind(null, businessId)} {...formProps}>
-          <ProductsEditor
-            readOnly={readOnly}
-            initial={rows.map((p) => ({ id: p.id, name: p.name, variant: p.variant ?? "", price: koboToNairaInput(p.price_kobo), in_stock: p.in_stock, description: p.description ?? "" }))}
-          />
-        </StepForm>
+        <>
+          <StepForm action={saveProducts.bind(null, businessId)} {...formProps}>
+            <ProductsEditor
+              readOnly={readOnly}
+              initial={rows.map((p) => ({ id: p.id, name: p.name, variant: p.variant ?? "", price: koboToNairaInput(p.price_kobo), in_stock: p.in_stock, description: p.description ?? "" }))}
+            />
+          </StepForm>
+          <div className="card">
+            <ProductPhotos
+              businessId={businessId}
+              readOnly={readOnly}
+              products={rows.map((p) => ({ id: p.id, name: p.name, variant: p.variant, imageIds: images.filter((i) => i.product_id === p.id).map((i) => i.id) }))}
+            />
+          </div>
+        </>
       );
       break;
     }

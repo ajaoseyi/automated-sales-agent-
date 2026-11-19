@@ -6,6 +6,8 @@ import { sql, type Tx } from "@sa/db";
 import { blobStore } from "@/lib/files";
 import { getProgress, nextStep, type StepKey } from "@/lib/onboarding";
 import { parseNairaToKobo } from "@/lib/money";
+import { extractWhereWhen, type Extracted } from "@/lib/where-when-ai";
+import { cleanWhereWhen } from "@/lib/where-when";
 import { NotAllowedError, requireEditor, tenant } from "@/lib/session";
 
 export interface ActionState {
@@ -37,22 +39,70 @@ const text = (max: number, label: string) => z.string().trim().max(max, `${label
 const opt = (v: FormDataEntryValue | null) => (typeof v === "string" ? v : "");
 
 // ---------------------------------------------------------------- 1. basics
-const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+const MAX_WHERE_WHEN = 1500;
+const WhereWhenText = text(MAX_WHERE_WHEN, "Where and when");
 const Basics = z.object({
   name: z.string().trim().min(2, "Business name is required.").max(120),
   category: text(80, "Category"),
   about: text(2000, "About"),
   vision: text(600, "Vision"),
   mission: text(600, "Mission"),
-  locations: z.array(text(200, "A location")).max(10, "Up to 10 locations."),
-  hours: z.record(z.enum(DAYS), text(40, "Opening hours")),
+  where_when: WhereWhenText,
   agent_name: text(40, "Agent name"),
   greeting: text(300, "Greeting"),
   instagram: text(60, "Instagram"),
   cac_number: text(40, "CAC number"),
 });
 
+/**
+ * "Check" button on the Where and when field: shows what was understood before
+ * saving. Editors only, so viewers can't spend the LLM budget.
+ */
+export async function previewWhereWhen(businessId: string, raw: string): Promise<{ error?: string; result?: Extracted }> {
+  try {
+    await requireEditor(businessId);
+    return { result: await extractWhereWhen(WhereWhenText.parse(raw)) };
+  } catch (e) {
+    if (e instanceof NotAllowedError) return { error: e.message };
+    if (e instanceof z.ZodError) return { error: e.issues[0]?.message ?? "That text isn't valid." };
+    console.error("[onboarding:basics] preview failed:", e instanceof Error ? e.message : e);
+    return { error: "Couldn't read that. Please try again." };
+  }
+}
+
+/**
+ * The result the owner previewed with "Check", if it was for exactly this text.
+ * It's re-validated like AI output; the editor could type any hours anyway.
+ */
+function checkedResult(raw: string, text: string): Extracted | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as { text?: unknown; locations?: unknown; hours?: unknown };
+    if (typeof v.text !== "string" || v.text.replace(/\r\n?/g, "\n").trim() !== text) return null;
+    return { ...cleanWhereWhen(v), via: "ai" };
+  } catch {
+    return null;
+  }
+}
+
 export async function saveBasics(businessId: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
+  // Extract before opening the transaction: an LLM call can take seconds.
+  // Browsers submit textarea line breaks as \r\n; the client-side copy has \n.
+  const whereWhen = opt(fd.get("where_when")).replace(/\r\n?/g, "\n").trim();
+  let extracted: Extracted;
+  try {
+    await requireEditor(businessId);
+    WhereWhenText.parse(whereWhen);
+    extracted = checkedResult(opt(fd.get("where_when_checked")), whereWhen) ?? (await extractWhereWhen(whereWhen));
+  } catch (e) {
+    if (e instanceof NotAllowedError) return { error: e.message };
+    if (e instanceof z.ZodError) return { error: e.issues[0]?.message ?? "Where and when isn't valid." };
+    console.error("[onboarding:basics] extraction failed:", e instanceof Error ? e.message : e);
+    return { error: "Couldn't read Where and when. Please try again." };
+  }
+  if (whereWhen && !extracted.locations.length && !Object.keys(extracted.hours).length) {
+    return { error: "We couldn't find a location or opening hours in “Where and when”. Try something like: 12 Allen Avenue, Ikeja. Open Mon–Sat 9am–6pm, closed Sunday." };
+  }
   return saveStep(businessId, "basics", async (trx) => {
     const v = Basics.parse({
       name: opt(fd.get("name")),
@@ -60,8 +110,7 @@ export async function saveBasics(businessId: string, _prev: ActionState, fd: For
       about: opt(fd.get("about")),
       vision: opt(fd.get("vision")),
       mission: opt(fd.get("mission")),
-      locations: opt(fd.get("locations")).split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
-      hours: Object.fromEntries(DAYS.map((d) => [d, opt(fd.get(`hours_${d}`))])),
+      where_when: whereWhen,
       agent_name: opt(fd.get("agent_name")),
       greeting: opt(fd.get("greeting")),
       instagram: opt(fd.get("instagram")),
@@ -69,7 +118,6 @@ export async function saveBasics(businessId: string, _prev: ActionState, fd: For
     });
     const current = await trx.selectFrom("businesses").select("identity").where("id", "=", businessId).executeTakeFirstOrThrow();
     const identity = { ...((current.identity ?? {}) as Record<string, unknown>), agent_name: v.agent_name, greeting: v.greeting, instagram: v.instagram, cac_number: v.cac_number };
-    const hours = Object.fromEntries(Object.entries(v.hours).filter(([, h]) => h));
     await trx
       .updateTable("businesses")
       .set({
@@ -78,8 +126,9 @@ export async function saveBasics(businessId: string, _prev: ActionState, fd: For
         about: v.about || null,
         vision: v.vision || null,
         mission: v.mission || null,
-        locations: v.locations,
-        hours: JSON.stringify(hours),
+        where_when: v.where_when || null,
+        locations: extracted.locations,
+        hours: JSON.stringify(extracted.hours),
         identity: JSON.stringify(identity),
         updated_at: sql`now()`,
       })
@@ -121,13 +170,34 @@ export async function saveProducts(businessId: string, _prev: ActionState, fd: F
     const existing = new Set((await trx.selectFrom("products").select("id").execute()).map((p) => p.id));
     const keep = new Set(clean.filter((r) => r.id && existing.has(r.id)).map((r) => r.id!));
     const toDelete = [...existing].filter((id) => !keep.has(id));
+    // Photos of removed products go with them (rows cascade; blobs deleted below).
+    const orphanBlobs = toDelete.length
+      ? (await trx.selectFrom("product_images").select("storage_path").where("product_id", "in", toDelete).execute()).map((r) => r.storage_path)
+      : [];
     if (toDelete.length) await trx.deleteFrom("products").where("id", "in", toDelete).execute();
     for (const r of clean) {
       const values = { name: r.name, variant: r.variant, price_kobo: r.price_kobo, in_stock: r.in_stock, description: r.description };
       if (r.id && keep.has(r.id)) await trx.updateTable("products").set({ ...values, updated_at: sql`now()` }).where("id", "=", r.id).execute();
       else await trx.insertInto("products").values({ ...values, business_id: businessId }).execute();
     }
+    await Promise.all(orphanBlobs.map((k) => blobStore().delete(k).catch(() => {})));
   });
+}
+
+export async function deleteProductImage(businessId: string, imageId: string): Promise<ActionState> {
+  try {
+    await requireEditor(businessId);
+    if (!/^[0-9a-f-]{36}$/i.test(imageId)) return { error: "Unknown photo." };
+    const img = await tenant(businessId, (trx) => trx.deleteFrom("product_images").where("id", "=", imageId).returning("storage_path").executeTakeFirst());
+    if (!img) return { error: "That photo no longer exists." };
+    await blobStore().delete(img.storage_path);
+  } catch (e) {
+    if (e instanceof NotAllowedError) return { error: e.message };
+    console.error("[onboarding:products] photo delete failed:", e instanceof Error ? e.message : e);
+    return { error: "Couldn't delete the photo." };
+  }
+  revalidatePath(`/b/${businessId}`, "layout");
+  return {};
 }
 
 // ---------------------------------------------------------------- 3. delivery

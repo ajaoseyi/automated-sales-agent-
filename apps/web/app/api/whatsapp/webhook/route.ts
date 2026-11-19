@@ -1,0 +1,77 @@
+import { recordInboundMessage, resolveChannelAccount, withSystem } from "@sa/db";
+import { parseWebhook, verifySignature } from "@sa/whatsapp";
+import { getDb } from "@/lib/db";
+import { enqueueAgentTurn } from "@/lib/jobs";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * WhatsApp Cloud API webhook.
+ *
+ * GET:  Meta's one-time verification when you register the callback URL.
+ * POST: message events. The body is signed with the app secret; we check the
+ *       signature, store each customer message under the business that owns the
+ *       receiving number, and queue an agent turn. Replies are sent by the worker,
+ *       so this returns quickly (Meta retries anything that isn't a fast 200).
+ */
+export async function GET(req: Request) {
+  const p = new URL(req.url).searchParams;
+  const expected = process.env.WHATSAPP_VERIFY_TOKEN;
+  if (expected && p.get("hub.mode") === "subscribe" && p.get("hub.verify_token") === expected) {
+    return new Response(p.get("hub.challenge") ?? "", { status: 200, headers: { "content-type": "text/plain" } });
+  }
+  return new Response("Forbidden", { status: 403 });
+}
+
+export async function POST(req: Request) {
+  const raw = await req.text();
+  const secret = process.env.WHATSAPP_APP_SECRET;
+  if (!secret) {
+    console.error("[whatsapp] WHATSAPP_APP_SECRET is not set; rejecting webhook");
+    return new Response("Not configured", { status: 503 });
+  }
+  if (!verifySignature(raw, req.headers.get("x-hub-signature-256"), secret)) {
+    return new Response("Bad signature", { status: 401 });
+  }
+
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return new Response("Bad JSON", { status: 400 });
+  }
+
+  const db = getDb();
+  let failed = 0;
+  for (const m of parseWebhook(body)) {
+    try {
+      const businessId = await resolveChannelAccount(db, "whatsapp_cloud", m.phoneNumberId);
+      if (!businessId) {
+        console.warn(`[whatsapp] message for unlinked number ${m.phoneNumberId}; run db:link-whatsapp`);
+        continue;
+      }
+      const stored = await withSystem(db, { businessId }, (trx) =>
+        recordInboundMessage(trx, businessId, {
+          provider: "whatsapp_cloud",
+          channel: "whatsapp",
+          externalAccountId: m.phoneNumberId,
+          channelUserId: m.from,
+          customerName: m.customerName,
+          text: m.text,
+          mediaRef: m.mediaId ? `whatsapp:${m.mediaId}` : null,
+          channelMessageId: m.messageId,
+        }),
+      );
+      // null = duplicate delivery. A paused conversation waits for a human.
+      if (stored && stored.status === "agent") {
+        await enqueueAgentTurn({ businessId, conversationId: stored.conversationId, messageId: stored.messageId });
+      }
+    } catch (e) {
+      failed++;
+      console.error(`[whatsapp] failed to store ${m.messageId}:`, e);
+    }
+  }
+  // A 500 makes Meta redeliver the batch; messages already stored are skipped by
+  // their wamid, so nothing is answered twice.
+  return failed ? new Response("Retry", { status: 500 }) : new Response("OK", { status: 200 });
+}

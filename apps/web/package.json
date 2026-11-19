@@ -12,7 +12,10 @@
   },
   "dependencies": {
     "@sa/db": "workspace:*",
+    "@sa/llm": "workspace:*",
+    "@sa/mcp": "workspace:*",
     "@sa/storage": "workspace:*",
+    "@sa/whatsapp": "workspace:*",
     "better-auth": "^1.7.22",
     "kysely": "^0.29.9",
     "next": "^16.4.6",

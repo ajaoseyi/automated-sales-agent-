@@ -177,6 +177,33 @@ describe.skipIf(!APP_URL || !OWNER_URL)("row-level security", () => {
     });
   });
 
+  // ------------------------------------------------------- MCP connections
+  it("only owner/admin manage MCP connections; system reads them and only logs tool calls", async () => {
+    const conn = await withTenant(app, { userId: A_ADMIN, businessId: A }, async (trx) => {
+      await trx.deleteFrom("mcp_connections").where("url", "=", "https://rls-test.example.com/mcp").execute();
+      const c = await trx.insertInto("mcp_connections").values({ business_id: A, name: "RLS test", url: "https://rls-test.example.com/mcp" })
+        .returning("id").executeTakeFirstOrThrow();
+      await trx.insertInto("mcp_tools").values({ business_id: A, connection_id: c.id, name: "t", definition_hash: "h", read_only: true }).execute();
+      return c.id;
+    });
+    const asTeam = <T,>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(app, { userId: A_TEAM, businessId: A }, fn);
+    await expect(asTeam((trx) => trx.insertInto("mcp_connections").values({ business_id: A, name: "x", url: "https://x.example.com" }).execute())).rejects.toThrow(/row-level security/);
+    const enabled = await asTeam((trx) => trx.updateTable("mcp_tools").set({ enabled: true }).where("connection_id", "=", conn).executeTakeFirst());
+    expect(Number(enabled.numUpdatedRows)).toBe(0);
+
+    await withSystem(app, { businessId: A }, async (trx) => {
+      expect(await trx.selectFrom("mcp_tools").select("name").where("connection_id", "=", conn).execute()).toHaveLength(1);
+      await trx.insertInto("tool_calls").values({ business_id: A, connection_id: conn, tool_name: "t", ok: true, duration_ms: 5 }).execute();
+    });
+    await expect(withSystem(app, { businessId: A }, (trx) => trx.updateTable("mcp_tools").set({ enabled: true }).where("connection_id", "=", conn).execute().then((r) => {
+      if (Number(r[0]!.numUpdatedRows) === 0) throw new Error("row-level security: no rows updated");
+    }))).rejects.toThrow(/row-level security/);
+
+    const other = await withTenant(app, { userId: B_OWNER, businessId: B }, (trx) => trx.selectFrom("mcp_connections").selectAll().execute());
+    expect(other).toHaveLength(0);
+    await withTenant(app, { userId: A_ADMIN, businessId: A }, (trx) => trx.deleteFrom("mcp_connections").where("id", "=", conn).execute());
+  });
+
   // ------------------------------------------------------- onboarding (M2)
   it("team members cannot add products, zones, documents or protocol answers", async () => {
     const asTeam = <T,>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(app, { userId: A_TEAM, businessId: A }, fn);

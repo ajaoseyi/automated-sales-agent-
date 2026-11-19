@@ -70,6 +70,21 @@ Prerequisites: Node 22+ and corepack (it ships with Node). `pnpm` here means
    corepack pnpm --filter @sa/worker dev
    ```
 
+## WhatsApp (Cloud API)
+
+- Public webhook: `https://sales.57-129-139-194.sslip.io/api/whatsapp/webhook`
+  (nginx on the VPS, Let's Encrypt cert, set up by `infra/server/20-sslip-https.sh`;
+  renewal runs from the `sales-agent-cert-renew.timer` systemd timer).
+- nginx forwards to `127.0.0.1:3200` on the VPS. In development that port is a
+  reverse tunnel to your laptop: run `corepack pnpm tunnel:webhook` (reconnects
+  by itself if the connection drops) next to
+  `next dev`. Only `/api/whatsapp/*` and `/api/health` are public; everything
+  else returns 404 (rerun the script with `SA_PUBLIC_PATHS=all` for production).
+- Link a number to a business:
+  `corepack pnpm db:link-whatsapp --business Carlot --phone-number-id <id> --mode test`
+- Env: `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`
+  (see `.env.example`). The worker sends the replies, so run it too.
+
 ## Stubbed security items (TODO)
 
 - Phone / WhatsApp one-time-code login

@@ -1,9 +1,11 @@
 import { PgBoss } from "pg-boss";
 import { createDb, PGBOSS_SCHEMA } from "@sa/db";
 import { loadEnv, requireEnv } from "@sa/db/env";
+import { initTracing, shutdownTracing } from "@sa/llm";
 import { buildHandlers } from "./handlers/index";
 
 loadEnv();
+initTracing("worker");
 
 async function main() {
   const url = requireEnv("DATABASE_URL"); // app role, never the owner
@@ -28,6 +30,7 @@ async function main() {
     console.log(`[worker] ${sig}: stopping`);
     await boss.stop({ graceful: true, timeout: 20_000 });
     await db.destroy();
+    await shutdownTracing(); // flush spans still in the batch
     process.exit(0);
   };
   process.on("SIGTERM", () => void shutdown("SIGTERM"));

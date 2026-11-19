@@ -12,6 +12,10 @@
   },
   "dependencies": {
     "@sa/db": "workspace:*",
+    "@sa/llm": "workspace:*",
+    "@sa/mcp": "workspace:*",
+    "@sa/storage": "workspace:*",
+    "@sa/whatsapp": "workspace:*",
     "pg-boss": "^12.38.2"
   },
   "devDependencies": {

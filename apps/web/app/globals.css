@@ -76,6 +76,31 @@ a.stat:hover { border-color: var(--accent); }
 
 /* --- basics ------------------------------------------------------------------ */
 .onboarding section + section { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }
+/* The popup anchors to the label row (not the icon) so it never runs off a narrow screen. */
+.label-row { position: relative; display: flex; align-items: center; gap: 6px; }
+.label-row label { margin: 0; }
+.label-row + textarea, .label-row + input { margin-top: 6px; }
+.infotip { display: inline-flex; }
+.infotip-btn {
+  width: 20px; height: 20px; padding: 0; border-radius: 50%; display: inline-grid; place-items: center;
+  font: italic 600 12px/1 Georgia, serif; background: transparent; color: var(--muted); border: 1px solid var(--border); cursor: help;
+}
+.infotip-btn:hover, .infotip-btn[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
+.infotip-pop {
+  position: absolute; z-index: 20; top: calc(100% + 8px); left: 0; width: min(380px, 100%); box-sizing: border-box;
+  display: grid; gap: 8px; padding: 12px 14px; font-size: .875rem; line-height: 1.45; font-weight: 400;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / .12);
+}
+.infotip-pop ul { margin: 0; padding-left: 18px; color: var(--muted); }
+.infotip-example { white-space: pre-line; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 0 6px 6px 0; }
+.understood { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.understood.stale { opacity: .6; }
+.understood ul.plain li + li { margin-top: 4px; }
+.hours-read { margin: 0; display: grid; gap: 2px; }
+.hours-read > div { display: grid; grid-template-columns: 100px 1fr; gap: 8px; }
+.hours-read dt { font-weight: 500; }
+.hours-read dd { margin: 0; }
 .hours { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 16px; }
 .hours-row { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 8px; }
 .hours-row label { font-weight: 500; margin: 0; }
@@ -143,3 +168,15 @@ a.stat:hover { border-color: var(--accent); }
   .table-edit td.cell-remove { position: absolute; top: 2px; right: 2px; width: auto !important; padding: 0; }
   .step-actions .button, .step-actions button { flex: 1; text-align: center; }
 }
+
+/* product photos (onboarding → products) */
+.product-photos h2 { margin: 0 0 4px; font-size: 1.1rem; }
+.photo-list .photo-row { display: grid; gap: 8px; }
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+.thumb { position: relative; width: 88px; height: 88px; margin: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb-remove { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; padding: 0; border-radius: 999px; border: 0; background: rgba(0, 0, 0, .6); color: #fff; font-size: 1rem; line-height: 26px; cursor: pointer; }
+.thumb-add { display: grid; place-items: center; border-style: dashed; color: var(--muted); font-size: 1.6rem; cursor: pointer; }
+.thumb-add:hover, .thumb-add:focus-within { border-color: var(--accent); color: var(--accent); }
+.thumb-add[aria-disabled="true"] { opacity: .5; pointer-events: none; }
+@media (max-width: 480px) { .thumb { width: 72px; height: 72px; } }

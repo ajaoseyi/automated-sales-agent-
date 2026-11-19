@@ -10,7 +10,11 @@
     "test": "corepack pnpm -r test",
     "db:migrate": "corepack pnpm --filter @sa/db migrate",
     "db:seed": "corepack pnpm --filter @sa/db seed",
-    "db:tunnel": "echo ssh -N -L 55432:localhost:5432 USER@VPS_IP"
+    "db:seed:carlot": "corepack pnpm --filter @sa/db seed:carlot",
+    "db:link-whatsapp": "corepack pnpm --filter @sa/db link-whatsapp",
+    "db:reset-conversation": "corepack pnpm --filter @sa/db reset-conversation",
+    "db:tunnel": "echo ssh -N -L 55432:localhost:5432 USER@VPS_IP",
+    "tunnel:webhook": "node scripts/webhook-tunnel.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
