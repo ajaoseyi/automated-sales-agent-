@@ -20,9 +20,10 @@ async function main() {
   boss.on("error", (e) => console.error("[worker] pg-boss error:", e.message));
   await boss.start();
 
-  const handlers = buildHandlers(db);
-  for (const [queue, handler] of Object.entries(handlers)) {
-    await boss.work(queue, handler);
+  const handlers = buildHandlers(db, boss);
+  for (const [queue, h] of Object.entries(handlers)) {
+    if (typeof h === "function") await boss.work(queue, h);
+    else await boss.work(queue, h.options as { includeMetadata: true }, h.handler as never);
   }
   console.log(`[worker] started; handling ${Object.keys(handlers).length} queue(s): ${Object.keys(handlers).join(", ") || "none yet"}`);
 

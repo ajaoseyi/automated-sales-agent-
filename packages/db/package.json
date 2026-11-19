@@ -18,7 +18,8 @@
     "link-whatsapp": "tsx src/cli/link-whatsapp.ts",
     "reset-conversation": "tsx src/cli/reset-conversation.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "extract-pending": "tsx src/cli/extract-pending.ts"
   },
   "dependencies": {
     "kysely": "^0.29.9",

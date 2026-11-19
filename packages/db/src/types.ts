@@ -18,6 +18,24 @@ export type MsgDirection = "inbound" | "outbound";
 export type MsgSender = "agent" | "human" | "customer";
 export type OrderStatus = "pending_payment" | "paid" | "fulfilled" | "cancelled";
 export type ScanStatus = "pending" | "clean" | "infected" | "skipped";
+export type ExtractionStatus = "pending" | "processing" | "done" | "failed" | "unsupported";
+
+/** What the worker found in one document (documents.extraction). Quotes are verified against the text. */
+export interface DocumentExtraction {
+  kind: "document" | "chat";
+  situations: { key: string; rule: string; evidence: string; internal: boolean }[];
+  other_rules: { title: string; rule: string; evidence: string; internal: boolean }[];
+  faqs: { q: string; a: string }[];
+  tone: {
+    summary: string;
+    formality: string;
+    languages: string[];
+    emoji: string;
+    greetings: string[];
+    phrases: string[];
+  } | null;
+  stats: { chunks: number; dropped_unverified: number; redactions: number; model_calls: number; truncated: boolean };
+}
 
 export interface UserTable {
   id: string;
@@ -128,6 +146,9 @@ export interface DocumentsTable {
   scan_status: Generated<ScanStatus>;
   extracted_at: Timestamp | null;
   extraction_error: string | null;
+  extraction_status: Generated<ExtractionStatus>;
+  extraction: Json<DocumentExtraction> | null;
+  text_chars: number | null;
   created_at: Generated<Timestamp>;
 }
 

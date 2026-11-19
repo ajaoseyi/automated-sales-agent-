@@ -16,7 +16,10 @@
     "@sa/mcp": "workspace:*",
     "@sa/storage": "workspace:*",
     "@sa/whatsapp": "workspace:*",
-    "pg-boss": "^12.38.2"
+    "mammoth": "1.11.0",
+    "pg-boss": "^12.38.2",
+    "unpdf": "1.4.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
