@@ -1,5 +1,5 @@
 import type { ToolSpec } from "@sa/llm";
-import type { BuiltinTool } from "./booking";
+import type { BuiltinResult, BuiltinTool } from "./booking";
 
 /**
  * Built-in "send_photos" tool. The model picks what to show; the photos go out
@@ -58,7 +58,7 @@ export function extractUrls(text: string): string[] {
   return [...text.matchAll(/https:\/\/[^\s"'<>`\\]+/g)].map((m) => m[0].replace(/[),.;:!?\]}]+$/, ""));
 }
 
-export function photosTool(catalog: ProductPhotos[], opts: { allowUrls: boolean }): BuiltinTool {
+export function photosTool(catalog: ProductPhotos[], opts: { allowUrls: boolean }): BuiltinTool<BuiltinResult> {
   const byLabel = new Map(catalog.map((p) => [p.label.toLowerCase(), p]));
   let sent = 0;
   const properties: Record<string, unknown> = {};

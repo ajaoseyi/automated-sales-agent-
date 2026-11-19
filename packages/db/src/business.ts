@@ -59,3 +59,10 @@ export async function removeMember(trx: Tx, businessId: string, targetUserId: st
 export const naira = (n: number) => Math.round(n * 100); // naira -> kobo
 export const kobo = (k: number | string | bigint) => Number(k); // db string -> number
 export const formatNaira = (k: number | string) => `₦${(Number(k) / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
+
+/** Business that owns an order (for the public mock-payment page), or null. */
+export async function resolveOrder(db: Db, orderId: string): Promise<string | null> {
+  if (!/^[0-9a-f-]{36}$/i.test(orderId)) return null;
+  const { rows } = await sql<{ id: string | null }>`select app.resolve_order(${orderId}::uuid) as id`.execute(db);
+  return rows[0]?.id ?? null;
+}

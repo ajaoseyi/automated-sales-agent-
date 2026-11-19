@@ -215,7 +215,12 @@ export async function runToolLoop(
     }
     const started = Date.now();
     if (builtin) {
-      const r = builtin.run(args, { seenUrls });
+      let r: Awaited<ReturnType<typeof builtin.run>>;
+      try {
+        r = await builtin.run(args, { seenUrls });
+      } catch (e) {
+        r = { ok: false, text: `The tool failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300) };
+      }
       if (r.link) links.push(r.link);
       if (r.images) images.push(...r.images);
       calls.push({ connectionId: null, toolName: name, arguments: args, ok: r.ok, resultPreview: r.text.slice(0, 500), durationMs: Date.now() - started });

@@ -25,10 +25,17 @@ export interface BuiltinToolContext {
   seenUrls: ReadonlySet<string>;
 }
 
-export interface BuiltinTool {
+export interface BuiltinTool<R extends BuiltinResult | Promise<BuiltinResult> = BuiltinResult | Promise<BuiltinResult>> {
   exposed: string;
   spec: ToolSpec;
-  run(args: Record<string, unknown>, ctx?: BuiltinToolContext): { ok: boolean; text: string; link?: string; images?: PhotoRef[] };
+  run(args: Record<string, unknown>, ctx?: BuiltinToolContext): R;
+}
+
+export interface BuiltinResult {
+  ok: boolean;
+  text: string;
+  link?: string;
+  images?: PhotoRef[];
 }
 
 export const BOOKING_TOOL = "booking_link";
@@ -53,7 +60,7 @@ const addDays = (day: string, n: number) => {
   return d.toISOString().slice(0, 10);
 };
 
-export function bookingLinkTool(config: BookingLinkConfig, now: Date = new Date()): BuiltinTool {
+export function bookingLinkTool(config: BookingLinkConfig, now: Date = new Date()): BuiltinTool<BuiltinResult> {
   const items = Object.keys(config.items);
   const today = lagosDay(now);
   const spec: ToolSpec = {

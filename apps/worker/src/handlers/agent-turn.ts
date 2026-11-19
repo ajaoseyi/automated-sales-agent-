@@ -1,13 +1,15 @@
-import { sql, type BusinessJob, type Db, type Tx } from "@sa/db";
-import { chat, chatWithTools, llmAvailable, traced, withTraceAttributes, type ChatMessage, type TraceHandle } from "@sa/llm";
+import { SANDBOX_CHANNEL, sql, type BusinessJob, type Db, type Tx } from "@sa/db";
+import { chatWithTools, llmAvailable, traced, withTraceAttributes, type ChatMessage, type ToolChatMessage, type ToolSpec, type TraceHandle } from "@sa/llm";
 import { openSession, openToken } from "@sa/mcp";
-import { sendImage, sendText, WhatsAppSendError } from "@sa/whatsapp";
 import { businessHandler } from "../handler";
-import { buildSystemPrompt, parseAgentReply, type AgentContext } from "../agent/prompt";
+import { buildSystemPrompt, parseAgentReply, type AgentContext, type ParsedReply } from "../agent/prompt";
 import { loadAgentTools, runToolLoop, toolsPromptSection, type AgentTools, type ToolCallLog } from "../agent/tools";
 import { bookingConfig, bookingLinkTool, bookingPromptSection } from "../agent/booking";
-import { loadStoredPhotos, mediaIdFor } from "../agent/media";
 import { photosPromptSection, photosTool, type PhotoRef, type ProductPhotos } from "../agent/photos";
+import { newSalesState, salesTools, type CatalogProduct, type Limits, type Quote, type Zone } from "../agent/sales";
+import { amountsIn, customerAmounts, guardReply, type GuardContext } from "../agent/guard";
+import { sandboxAdapter, whatsappAdapter, type ChannelAdapter } from "../agent/channel";
+import { redactText } from "../extract/redact";
 
 export interface AgentTurnJob extends BusinessJob {
   conversationId: string;
@@ -16,13 +18,15 @@ export interface AgentTurnJob extends BusinessJob {
 }
 
 const HISTORY_LIMIT = 20;
+const FALLBACK_HANDOFF = "Let me confirm that with the team — a teammate will reply here shortly 🙏🏾";
 
 /**
- * One customer turn: load the business facts and recent chat, ask the model,
- * send the reply on the customer's channel, store it.
+ * One customer turn: load the business facts and recent chat, ask the model
+ * (with sales tools that do all the money maths), check the reply with the
+ * guard, deliver it on the customer's channel, store it.
  *
  * Only the newest inbound message gets an answer, so a burst of three customer
- * messages produces one reply. The LLM call and the send happen outside any
+ * messages produces one reply. The LLM calls and the send happen outside any
  * transaction so no DB connection is held while waiting on the network.
  */
 export function agentTurnHandler(db: Db) {
@@ -30,23 +34,21 @@ export function agentTurnHandler(db: Db) {
     const { businessId, conversationId, messageId } = job.data;
     // One Langfuse trace per turn; all turns of a conversation share a session.
     return withTraceAttributes(
-      { traceName: "agent-turn", sessionId: conversationId, tags: ["whatsapp"], metadata: { businessId, messageId, jobId: job.id } },
+      { traceName: "agent-turn", sessionId: conversationId, tags: ["agent"], metadata: { businessId, messageId, jobId: job.id } },
       () => traced("agent-turn", { type: "agent" }, (obs) => runTurn(job.data, tx, obs)),
     );
   });
 }
 
-async function runTurn(
-  { businessId, conversationId, messageId }: AgentTurnJob,
-  tx: <R>(fn: (trx: Tx) => Promise<R>) => Promise<R>,
-  obs: TraceHandle,
-): Promise<void> {
+type TxRunner = <R>(fn: (trx: Tx) => Promise<R>) => Promise<R>;
+
+async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, tx: TxRunner, obs: TraceHandle): Promise<void> {
   const turn = await tx((trx) => loadTurn(trx, businessId, conversationId, messageId));
   if (!turn) {
     obs.update({ output: { skipped: "superseded, paused, already answered, or not a channel we send on" } });
     return;
   }
-  obs.update({ input: turn.history.at(-1)?.content, metadata: { historyLength: turn.history.length } });
+  obs.update({ input: turn.history.at(-1)?.content, metadata: { historyLength: turn.history.length, channel: turn.channel.kind } });
 
   if (!llmAvailable("CHAT")) {
     console.warn("[agent-turn] no LLM available (set a provider key and ALLOW_REAL_DATA_ON_FREE_TIER=true); not replying");
@@ -54,8 +56,23 @@ async function runTurn(
     return;
   }
 
+  const channel: ChannelAdapter =
+    turn.channel.kind === "whatsapp" ? whatsappAdapter(tx, businessId, turn.channel.phoneNumberId, turn.channel.to) : sandboxAdapter();
+
   let system = buildSystemPrompt(turn.context);
   turn.tools.builtins = [];
+  // Sales tools (always): catalog search, exact quotes, discount check, order + payment link, handoff.
+  const sales = newSalesState();
+  turn.tools.builtins.push(
+    ...salesTools({
+      products: turn.catalog.products,
+      zones: turn.catalog.zones,
+      limits: turn.catalog.limits,
+      state: sales,
+      createOrder: (q, customer) => tx((trx) => insertOrder(trx, businessId, conversationId, q, customer)),
+      paymentLink: (id) => `${(process.env.PAYMENT_MOCK_BASE_URL || "https://pay.demo").replace(/\/$/, "")}/pay/${id}`,
+    }),
+  );
   // Built-in booking link, when the business has set up its booking page.
   const booking = bookingConfig(turn.context.business.identity);
   if (booking) {
@@ -63,61 +80,80 @@ async function runTurn(
     system += bookingPromptSection();
   }
   if (turn.tools.tools.length) system += toolsPromptSection(turn.context.business.name, [...turn.tools.connections.values()]);
-  // Photos: the owner's uploads, plus image URLs from the business's own lookup tools.
+  // Photos: the owner's uploads, plus image URLs from the business's own lookup tools (channels that can show them).
   const allowUrls = turn.tools.tools.length > 0;
-  if (turn.photos.length || allowUrls) {
+  if (channel.photos && (turn.photos.length || allowUrls)) {
     turn.tools.builtins.push(photosTool(turn.photos, { allowUrls }));
     system += photosPromptSection(turn.photos, allowUrls);
   }
 
-  let raw: string;
-  let toolCalls: ToolCallLog[] = [];
-  let links: string[] = [];
-  let images: PhotoRef[] = [];
-  if (turn.tools.tools.length || turn.tools.builtins?.length) {
-    // Live lookups through the business's own MCP servers (read-only), plus built-in tools.
-    const out = await runToolLoop(
-      {
-        chat: (messages, tools) => chatWithTools(messages, tools, { temperature: 0.3, maxTokens: 2000 }),
-        openSession,
-        token: (c) => openToken(businessId, c.id, c.sealedToken),
-      },
-      [{ role: "system", content: system }, ...turn.history],
-      turn.tools,
-    );
-    raw = out.text;
-    toolCalls = out.calls;
-    links = out.links;
-    images = out.images;
-  } else {
-    raw = await chat([{ role: "system", content: system }, ...turn.history], { temperature: 0.3, maxTokens: 2000 });
+  // Every model call is a usage event (latency, errors) for the budget view.
+  const callModel = async (messages: ToolChatMessage[], tools: ToolSpec[]) => {
+    const t0 = Date.now();
+    let error: string | null = null;
+    try {
+      return await chatWithTools(messages, tools, { temperature: 0.3, maxTokens: 2000 });
+    } catch (e) {
+      error = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      throw e;
+    } finally {
+      await tx((trx) => trx.insertInto("usage_events").values({ business_id: businessId, kind: "model_call", profile: "chat", latency_ms: Date.now() - t0, error, conversation_id: conversationId }).execute()).catch(() => {});
+    }
+  };
+
+  const base: ToolChatMessage[] = [{ role: "system", content: system }, ...turn.history];
+  const out = await runToolLoop(
+    { chat: callModel, openSession, token: (c) => openToken(businessId, c.id, c.sealedToken) },
+    base,
+    turn.tools,
+  );
+  const toolCalls: ToolCallLog[] = out.calls;
+  const links: string[] = out.links;
+  const images: PhotoRef[] = out.images;
+
+  // ---- guard: amounts must be real, nothing internal may leak. One rewrite, then hand over.
+  const guardCtx: GuardContext = { ...turn.guard, allowedKobo: new Set([...turn.guard.allowedKobo, ...sales.amounts]) };
+  let reply: ParsedReply = parseAgentReply(out.text);
+  let check = guardReply(reply.text, guardCtx);
+  let guardNote: string | null = null;
+  if (!check.ok) {
+    const fix = await callModel(
+      [
+        ...base,
+        { role: "assistant", content: reply.text },
+        { role: "user", content: `[Internal check — not from the customer] Your last message can't be sent: ${check.problems.join(" ")} Rewrite the whole message for the customer. If you can't give a correct amount, say a teammate will confirm it.` },
+      ],
+      [],
+    ).catch(() => null);
+    const second = fix ? parseAgentReply(fix.content) : null;
+    const recheck = second ? guardReply(second.text, guardCtx) : null;
+    if (second && recheck?.ok) {
+      reply = { text: second.text, handoffReason: second.handoffReason ?? reply.handoffReason };
+      guardNote = `rewritten: ${check.problems.join(" | ")}`;
+    } else {
+      guardNote = `blocked: ${(recheck ?? check).problems.join(" | ")}`;
+      reply = { text: FALLBACK_HANDOFF, handoffReason: `guard: ${(recheck ?? check).problems[0]!.slice(0, 120)}` };
+    }
+    check = guardReply(reply.text, guardCtx);
   }
-  const reply = parseAgentReply(raw);
-  // The customer must get the link the tool built, character for character,
+  if (sales.handoff && !reply.handoffReason) reply.handoffReason = sales.handoff;
+  // The customer must get the link a tool built, character for character,
   // even if the model paraphrased or dropped it.
   const link = links.at(-1);
-  if (link && !reply.text.includes(link)) reply.text = `${reply.text.replace(/https?:\/\/\S+/g, "").trim()}\n\n${link}`.trim();
+  if (link && !reply.text.includes(link) && !reply.handoffReason?.startsWith("guard:")) reply.text = `${reply.text.replace(/https?:\/\/\S+/g, "").trim()}\n\n${link}`.trim();
   obs.update({
     output: reply.text,
-    metadata: { handoffReason: reply.handoffReason ?? null, toolCalls: toolCalls.length, photosQueued: images.length },
+    metadata: { handoffReason: reply.handoffReason ?? null, toolCalls: toolCalls.length, photosQueued: images.length, guard: guardNote, order: sales.order?.id ?? null },
+    ...(guardNote ? { level: "WARNING" as const, statusMessage: `guard ${guardNote.slice(0, 200)}` } : {}),
   });
 
-  let channelMessageId: string;
-  try {
-    channelMessageId = await sendText({ phoneNumberId: turn.phoneNumberId, to: turn.to, body: reply.text });
-  } catch (e) {
-    if (e instanceof WhatsAppSendError && e.permanent) {
-      // e.g. 131030 recipient not in the test number's allowed list, or 131047 outside the 24h window.
-      console.error(`[agent-turn] ${e.message} (code ${e.code ?? "?"}); not retrying`);
-      obs.update({ level: "ERROR", statusMessage: `WhatsApp send failed: ${e.message} (code ${e.code ?? "?"})` });
-      return;
-    }
-    throw e; // network / 5xx / 429: let pg-boss retry
+  const sent = await channel.sendText(reply.text);
+  if (!sent.ok) {
+    console.error(`[agent-turn] ${sent.reason}; not retrying`);
+    obs.update({ level: "ERROR", statusMessage: `send failed: ${sent.reason}` });
+    return;
   }
-
-  // Photos go after the text. The text is already out, so a failed photo is
-  // logged and skipped rather than retrying the whole turn (which would resend it).
-  const sentPhotos = await sendPhotos(tx, businessId, turn, images);
+  const sentPhotos = await channel.sendPhotos(images);
 
   await tx(async (trx) => {
     if (toolCalls.length) {
@@ -139,14 +175,7 @@ async function runTurn(
     }
     await trx
       .insertInto("messages")
-      .values({
-        business_id: businessId,
-        conversation_id: conversationId,
-        direction: "outbound",
-        sender: "agent",
-        text: reply.text,
-        channel_message_id: channelMessageId,
-      })
+      .values({ business_id: businessId, conversation_id: conversationId, direction: "outbound", sender: "agent", text: reply.text, channel_message_id: sent.id })
       .execute();
     if (sentPhotos.length) {
       await trx
@@ -179,7 +208,7 @@ async function runTurn(
         Array.from({ length: 1 + sentPhotos.length }, () => ({
           business_id: businessId,
           kind: "message",
-          channel: "whatsapp",
+          channel: channel.channel,
           direction: "outbound" as const,
           sender: "agent" as const,
           conversation_id: conversationId,
@@ -190,54 +219,36 @@ async function runTurn(
   if (reply.handoffReason) console.log(`[agent-turn] conversation ${conversationId} handed to a human: ${reply.handoffReason}`);
 }
 
-interface SentPhoto {
-  caption: string;
-  mediaRef: string;
-  channelMessageId: string;
+/** A pending order from a tool-computed quote (prices re-derived from the catalog, never from the model). */
+async function insertOrder(trx: Tx, businessId: string, conversationId: string, q: Quote, customer: { name?: string; address?: string }): Promise<string> {
+  const row = await trx
+    .insertInto("orders")
+    .values({
+      business_id: businessId,
+      conversation_id: conversationId,
+      items: JSON.stringify(q.lines.map((l) => ({ product_id: l.productId, name: l.name, variant: l.variant, qty: l.qty, unit_price_kobo: l.unit_kobo }))),
+      delivery_zone: q.zone?.zone ?? null,
+      delivery_fee_kobo: q.delivery_kobo,
+      total_kobo: q.total_kobo,
+      customer_details: JSON.stringify({ ...customer, discount_pct: q.discount_pct || undefined }),
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  const link = `${(process.env.PAYMENT_MOCK_BASE_URL || "https://pay.demo").replace(/\/$/, "")}/pay/${row.id}`;
+  await trx.updateTable("orders").set({ payment_link: link }).where("id", "=", row.id).execute();
+  return row.id;
 }
 
-async function sendPhotos(
-  tx: <R>(fn: (trx: Tx) => Promise<R>) => Promise<R>,
-  businessId: string,
-  turn: Turn,
-  images: PhotoRef[],
-): Promise<SentPhoto[]> {
-  if (!images.length) return [];
-  const stored = await tx((trx) =>
-    loadStoredPhotos(
-      trx,
-      images.flatMap((i) => (i.kind === "stored" ? [i.imageId] : [])),
-      turn.phoneNumberId,
-    ),
-  );
-  const sent: SentPhoto[] = [];
-  for (const img of images) {
-    try {
-      if (img.kind === "stored") {
-        const photo = stored.get(img.imageId);
-        if (!photo) continue; // deleted since the turn started
-        const mediaId = await mediaIdFor(tx, businessId, turn.phoneNumberId, photo);
-        const id = await sendImage({ phoneNumberId: turn.phoneNumberId, to: turn.to, mediaId, caption: img.caption });
-        sent.push({ caption: img.caption, mediaRef: `product_image:${photo.id}`, channelMessageId: id });
-      } else {
-        const id = await sendImage({ phoneNumberId: turn.phoneNumberId, to: turn.to, link: img.url, caption: img.caption });
-        sent.push({ caption: img.caption, mediaRef: img.url.slice(0, 2000), channelMessageId: id });
-      }
-    } catch (e) {
-      console.error(`[agent-turn] photo not sent (${img.kind === "stored" ? img.imageId : img.url}):`, e instanceof Error ? e.message : e);
-      if (e instanceof WhatsAppSendError && e.permanent && e.code === 131047) break; // outside the 24h window: nothing else will go
-    }
-  }
-  return sent;
-}
+type TurnChannel = { kind: "whatsapp"; phoneNumberId: string; to: string } | { kind: "sandbox" };
 
 interface Turn {
   context: AgentContext;
   history: ChatMessage[];
   tools: AgentTools;
   photos: ProductPhotos[];
-  phoneNumberId: string;
-  to: string;
+  channel: TurnChannel;
+  catalog: { products: CatalogProduct[]; zones: Zone[]; limits: Limits };
+  guard: GuardContext;
 }
 
 export async function loadTurn(trx: Tx, businessId: string, conversationId: string, messageId: string): Promise<Turn | null> {
@@ -245,18 +256,17 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     .selectFrom("conversations")
     .innerJoin("customers", "customers.id", "conversations.customer_id")
     .leftJoin("channel_accounts", "channel_accounts.id", "conversations.channel_account_id")
-    .select([
-      "conversations.status",
-      "conversations.channel",
-      "customers.channel_user_id",
-      "customers.name as customer_name",
-      "channel_accounts.provider",
-      "channel_accounts.external_id",
-    ])
+    .select(["conversations.status", "conversations.channel", "customers.channel_user_id", "channel_accounts.provider", "channel_accounts.external_id"])
     .where("conversations.id", "=", conversationId)
     .executeTakeFirst();
   if (!convo || convo.status !== "agent") return null;
-  if (convo.provider !== "whatsapp_cloud" || !convo.external_id) return null;
+  const channel: TurnChannel | null =
+    convo.channel === SANDBOX_CHANNEL
+      ? { kind: "sandbox" }
+      : convo.provider === "whatsapp_cloud" && convo.external_id
+        ? { kind: "whatsapp", phoneNumberId: convo.external_id, to: convo.channel_user_id }
+        : null;
+  if (!channel) return null;
 
   // Reply only to the newest message, and only if nothing was sent after it.
   const latest = await trx
@@ -275,10 +285,12 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     .orderBy("created_at", "desc")
     .limit(HISTORY_LIMIT)
     .execute();
+  const inbound = rows.filter((r) => r.direction === "inbound").map((r) => r.text);
+  // Privacy (brief): customer phone numbers / emails / account numbers never go to the model.
   const history: ChatMessage[] = rows
     .reverse()
     .filter((r) => r.text)
-    .map((r) => ({ role: r.direction === "inbound" ? "user" : "assistant", content: r.text! }));
+    .map((r) => ({ role: r.direction === "inbound" ? "user" : "assistant", content: r.direction === "inbound" ? redactText(r.text!).text : r.text! }));
 
   const business = await trx
     .selectFrom("businesses")
@@ -286,61 +298,68 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     .where("id", "=", businessId)
     .executeTakeFirstOrThrow();
 
-  const products = await trx
+  const productRows = await trx
     .selectFrom("products")
-    .select(["name", "variant", "price_kobo", "in_stock", "description"])
+    .select(["id", "name", "variant", "price_kobo", "in_stock", "description"])
     .where("business_id", "=", businessId)
     .orderBy("in_stock", "desc")
     .orderBy("name")
     .execute();
+  const products: CatalogProduct[] = productRows.map((p) => ({ ...p, price_kobo: Number(p.price_kobo) }));
 
-  const zones = await trx
-    .selectFrom("delivery_zones")
-    .select(["zone", "fee_kobo", "eta"])
-    .where("business_id", "=", businessId)
-    .orderBy("zone")
-    .execute();
+  const zoneRows = await trx.selectFrom("delivery_zones").select(["zone", "fee_kobo", "eta"]).where("business_id", "=", businessId).orderBy("zone").execute();
+  const zones: Zone[] = zoneRows.map((z) => ({ ...z, fee_kobo: Number(z.fee_kobo) }));
+  const lim = await trx.selectFrom("business_limits").select(["max_discount_pct", "approval_threshold_kobo"]).where("business_id", "=", businessId).executeTakeFirst();
+  const limits: Limits = { max_discount_pct: Number(lim?.max_discount_pct ?? 0), approval_threshold_kobo: Number(lim?.approval_threshold_kobo ?? 0) };
 
   // The live (approved) profile. Until a business approves one, the demo falls
-  // back to its draft so a freshly onboarded business can be tried on WhatsApp.
+  // back to its draft so a freshly onboarded business can be tried.
   const profile =
     (await trx.selectFrom("profile_versions").select(["id", "tone_summary", "faqs"]).where("business_id", "=", businessId).where("status", "=", "approved").executeTakeFirst()) ??
     (await trx.selectFrom("profile_versions").select(["id", "tone_summary", "faqs"]).where("business_id", "=", businessId).where("status", "=", "draft").executeTakeFirst());
 
-  const cards = profile
-    ? await trx
-        .selectFrom("protocol_cards")
-        .select(["title", "rule_summary"])
-        .where("profile_version_id", "=", profile.id)
-        .where("visibility", "=", "public")
-        .where("status", "!=", "rejected")
-        .execute()
+  const allCards = profile
+    ? await trx.selectFrom("protocol_cards").select(["title", "rule_summary", "visibility"]).where("profile_version_id", "=", profile.id).where("status", "!=", "rejected").execute()
     : [];
+  const cards = allCards.filter((c) => c.visibility === "public");
+  const internal = allCards.filter((c) => c.visibility === "internal").map((c) => c.rule_summary);
 
   const escalations = await trx
     .selectFrom("escalation_rules")
-    .select(["description"])
+    .select(["description", "escalation_contact"])
     .where("business_id", "=", businessId)
     .where("enabled", "=", true)
     .where("status", "=", "approved")
     .execute();
 
+  const faqs = Array.isArray(profile?.faqs) ? (profile!.faqs as AgentContext["faqs"]) : [];
+  const allowedKobo = new Set<number>([
+    ...products.map((p) => p.price_kobo),
+    ...zones.map((z) => z.fee_kobo),
+    ...amountsIn(cards.map((c) => c.rule_summary)),
+    ...amountsIn(faqs.flatMap((f) => [f.a ?? f.answer, f.q ?? f.question])),
+    ...amountsIn(products.map((p) => p.description)),
+    ...customerAmounts(inbound),
+  ]);
+
   return {
     context: {
       business: { ...business, hours: business.hours ?? {}, identity: business.identity ?? {} },
-      products,
-      zones,
+      products: productRows,
+      zones: zoneRows,
       tone: profile?.tone_summary ?? null,
-      faqs: Array.isArray(profile?.faqs) ? (profile!.faqs as AgentContext["faqs"]) : [],
+      faqs,
       cards,
-      escalations,
-      customerName: convo.customer_name,
+      escalations: escalations.map((e) => ({ description: e.description })),
+      // Privacy (brief): no customer names in model calls.
+      customerName: null,
     },
     history,
     tools: await loadAgentTools(trx),
-    photos: await loadProductPhotos(trx),
-    phoneNumberId: convo.external_id,
-    to: convo.channel_user_id,
+    photos: channel.kind === "whatsapp" ? await loadProductPhotos(trx) : [],
+    channel,
+    catalog: { products, zones, limits },
+    guard: { allowedKobo, secrets: [...new Set(escalations.map((e) => e.escalation_contact).filter((c): c is string => !!c))], internalTexts: internal },
   };
 }
 

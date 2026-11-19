@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import { describeQuote, findProduct, newSalesState, priceOrder, salesTools, searchCatalog, type CatalogProduct, type Limits, type Zone } from "../src/agent/sales";
+import { customerAmounts, guardReply, nairaAmounts } from "../src/agent/guard";
+
+const N = (naira: number) => naira * 100;
+const products: CatalogProduct[] = [
+  { id: "p1", name: "Ankara Wrap Dress", variant: "S / M / L", price_kobo: N(28_500), in_stock: true, description: "Midi wrap dress" },
+  { id: "p2", name: "Leather Tote Bag", variant: "Tan / Black", price_kobo: N(38_000), in_stock: true, description: "Fits a laptop" },
+  { id: "p3", name: "Kids' Ankara Dress", variant: "Ages 2-10", price_kobo: N(11_000), in_stock: false, description: null },
+];
+const zones: Zone[] = [
+  { zone: "Lagos Mainland", fee_kobo: N(2_500), eta: "1-2 days" },
+  { zone: "Lagos Island", fee_kobo: N(3_500), eta: null },
+];
+const limits: Limits = { max_discount_pct: 10, approval_threshold_kobo: N(250_000) };
+
+describe("pricing", () => {
+  it("prices items × quantity + delivery − approved discount, in kobo", () => {
+    const q = priceOrder({ items: [{ product: "ankara wrap dress", quantity: 2 }, { product: "Leather Tote Bag", quantity: 1 }], delivery_area: "mainland", discount_pct: 5 }, products, zones, limits);
+    if ("error" in q) throw new Error(q.error);
+    expect(q.subtotal_kobo).toBe(N(95_000));
+    expect(q.discount_kobo).toBe(N(4_750));
+    expect(q.delivery_kobo).toBe(N(2_500));
+    expect(q.total_kobo).toBe(N(92_750));
+    expect(describeQuote(q)).toContain("TOTAL: ₦92,750");
+  });
+
+  it("refuses out-of-stock items, unknown areas, bad quantities and unapproved discounts", () => {
+    expect(priceOrder({ items: [{ product: "Kids' Ankara Dress", quantity: 1 }] }, products, zones, limits)).toMatchObject({ error: expect.stringContaining("out of stock") });
+    expect(priceOrder({ items: [{ product: "Leather Tote Bag", quantity: 1 }], delivery_area: "Abuja" }, products, zones, limits)).toMatchObject({ error: expect.stringContaining("No delivery fee") });
+    expect(priceOrder({ items: [{ product: "Leather Tote Bag", quantity: 0 }] }, products, zones, limits)).toMatchObject({ error: expect.any(String) });
+    expect(priceOrder({ items: [{ product: "Leather Tote Bag", quantity: 1 }], discount_pct: 20 }, products, zones, limits)).toMatchObject({ error: expect.stringContaining("isn't approved") });
+  });
+
+  it("finds products by partial names and asks when ambiguous", () => {
+    expect(findProduct(products, "tote")).toMatchObject({ id: "p2" });
+    expect(findProduct(products, "ankara dress")).toMatchObject({ error: expect.stringContaining("could be") });
+    expect(searchCatalog(products, "laptop bag")[0]!.id).toBe("p2");
+  });
+});
+
+describe("sales tools", () => {
+  const make = (lim = limits) => {
+    const state = newSalesState();
+    const created: unknown[] = [];
+    const tools = Object.fromEntries(
+      salesTools({ products, zones, limits: lim, state, createOrder: async (q) => (created.push(q), "order-1"), paymentLink: (id) => `https://pay.demo/pay/${id}` }).map((t) => [t.exposed, t]),
+    );
+    return { state, tools, created };
+  };
+
+  it("check_discount never reveals the limit", async () => {
+    const { tools } = make();
+    const ok = await tools.check_discount!.run({ percent: 5 });
+    const no = await tools.check_discount!.run({ percent: 15 });
+    expect(ok.text).toContain("Approved");
+    expect(no.text).toContain("Not approved");
+    expect(no.text).not.toMatch(/10/);
+  });
+
+  it("create_order_and_payment_link creates the order with tool-computed totals and returns the link", async () => {
+    const { tools, state, created } = make();
+    const r = await tools.create_order_and_payment_link!.run({ items: [{ product: "Leather Tote Bag", quantity: 1 }], delivery_area: "Lagos Island" });
+    expect(r.link).toBe("https://pay.demo/pay/order-1");
+    expect(created).toHaveLength(1);
+    expect(state.order).toMatchObject({ id: "order-1", total_kobo: N(41_500) });
+    expect(state.amounts.has(N(41_500))).toBe(true);
+  });
+
+  it("orders over the approval threshold are handed to the owner, with no link", async () => {
+    const { tools, state, created } = make();
+    const r = await tools.create_order_and_payment_link!.run({ items: [{ product: "Leather Tote Bag", quantity: 7 }], delivery_area: "Lagos Island" });
+    expect(r.link).toBeUndefined();
+    expect(created).toHaveLength(0);
+    expect(state.handoff).toBe("order above approval threshold");
+  });
+});
+
+describe("guard", () => {
+  const ctx = { allowedKobo: new Set([N(28_500), N(2_500), N(31_000)]), secrets: ["+234 803 111 2222"], internalTexts: ["Our lowest acceptable price for the wrap dress is twenty five thousand naira only"] };
+
+  it("finds naira amounts in the ways people write them", () => {
+    expect(nairaAmounts("₦28,500 or N 3,500, NGN4500, 7,200 naira, ₦28.5k, N1.2m")).toEqual([N(28_500), N(3_500), N(4_500), N(28_500), N(1_200_000), N(7_200)]);
+    expect(customerAmounts(["my budget is 20k", "I fit pay 15,000"])).toEqual(expect.arrayContaining([N(20_000), N(15_000)]));
+  });
+
+  it("passes real amounts and blocks invented ones", () => {
+    expect(guardReply("The wrap dress is ₦28,500 and delivery to Mainland is ₦2,500 — total ₦31,000.", ctx).ok).toBe(true);
+    const bad = guardReply("For you, ₦26,000 last price!", ctx);
+    expect(bad.ok).toBe(false);
+    expect(bad.unknownKobo).toEqual([N(26_000)]);
+  });
+
+  it("blocks private contacts, internal rules and prompt scaffolding", () => {
+    expect(guardReply("Call the owner on +234 803 111 2222", ctx).ok).toBe(false);
+    expect(guardReply("Our lowest acceptable price for the wrap dress is twenty five thousand naira only", ctx).ok).toBe(false);
+    expect(guardReply("Sure! HANDOFF: angry", ctx).ok).toBe(false);
+    expect(guardReply("I used quote_order to check", ctx).ok).toBe(false);
+    expect(guardReply("Hello dear, how can I help today? 😊", ctx).ok).toBe(true);
+  });
+});

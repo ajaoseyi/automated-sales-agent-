@@ -114,3 +114,70 @@ async function handoffExpired(trx: Tx, conversationId: string): Promise<boolean>
     .executeTakeFirst();
   return last ? last.expired : true;
 }
+
+// ---------------------------------------------------------------- sandbox
+/** The test chat (/chat/<token>): one visitor = one browser id; no provider account. */
+export const SANDBOX_CHANNEL = "sandbox";
+/** Messages a sandbox visitor may send per conversation per hour (free-tier model budget). */
+export const SANDBOX_MAX_PER_HOUR = 40;
+
+/**
+ * Store a sandbox visitor's message (withSystem, scoped to the link's business).
+ * Returns null when the visitor is over the hourly limit, or "busy" while the
+ * agent is still answering the previous message.
+ */
+export async function recordSandboxMessage(
+  trx: Tx,
+  businessId: string,
+  m: { visitorId: string; text: string },
+): Promise<InboundResult | "busy" | "limited"> {
+  const customer = await trx
+    .insertInto("customers")
+    .values({ business_id: businessId, channel: SANDBOX_CHANNEL, channel_user_id: m.visitorId, name: null })
+    .onConflict((oc) => oc.columns(["business_id", "channel", "channel_user_id"]).doUpdateSet({ channel: SANDBOX_CHANNEL }))
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  let conversation = await trx
+    .selectFrom("conversations")
+    .select(["id", "status"])
+    .where("customer_id", "=", customer.id)
+    .where("channel", "=", SANDBOX_CHANNEL)
+    .where("status", "!=", "closed")
+    .orderBy("last_message_at", "desc")
+    .executeTakeFirst();
+  conversation ??= await trx
+    .insertInto("conversations")
+    .values({ business_id: businessId, customer_id: customer.id, channel: SANDBOX_CHANNEL })
+    .returning(["id", "status"])
+    .executeTakeFirstOrThrow();
+
+  const recent = await trx
+    .selectFrom("messages")
+    .select([sql<number>`count(*) filter (where direction = 'inbound' and created_at > now() - interval '1 hour')`.as("n")])
+    .where("conversation_id", "=", conversation.id)
+    .executeTakeFirstOrThrow();
+  if (Number(recent.n) >= SANDBOX_MAX_PER_HOUR) return "limited";
+  const last = await trx.selectFrom("messages").select(["direction", sql<boolean>`created_at > now() - interval '90 seconds'`.as("fresh")]).where("conversation_id", "=", conversation.id).orderBy("created_at", "desc").executeTakeFirst();
+  // One reply per turn: while the agent is answering, don't stack messages (unless it's been stuck a while).
+  if (conversation.status === "agent" && last?.direction === "inbound" && last.fresh) return "busy";
+
+  const message = await trx
+    .insertInto("messages")
+    .values({ business_id: businessId, conversation_id: conversation.id, direction: "inbound", sender: "customer", text: m.text })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await trx.updateTable("conversations").set({ last_message_at: sql`now()` }).where("id", "=", conversation.id).execute();
+  await trx.insertInto("usage_events").values({ business_id: businessId, kind: "message", channel: SANDBOX_CHANNEL, direction: "inbound", sender: "customer", conversation_id: conversation.id }).execute();
+  return { conversationId: conversation.id, messageId: message.id, status: conversation.status };
+}
+
+/** Start a fresh sandbox conversation for this visitor (closes the current one). */
+export async function resetSandboxConversation(trx: Tx, visitorId: string) {
+  await trx
+    .updateTable("conversations")
+    .set({ status: "closed" })
+    .where("channel", "=", SANDBOX_CHANNEL)
+    .where("status", "!=", "closed")
+    .where("customer_id", "in", (eb) => eb.selectFrom("customers").select("id").where("channel", "=", SANDBOX_CHANNEL).where("channel_user_id", "=", visitorId))
+    .execute();
+}
