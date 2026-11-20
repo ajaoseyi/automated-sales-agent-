@@ -256,6 +256,8 @@ export interface ConversationsTable {
   escalation_reason: string | null;
   last_message_at: Generated<Timestamp>;
   created_at: Generated<Timestamp>;
+  paused_at: Timestamp | null;
+  handoff_notified_at: Timestamp | null;
 }
 
 export type ChannelProvider = "whatsapp_cloud";

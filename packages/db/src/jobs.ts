@@ -18,6 +18,8 @@ export const QUEUES = {
   interviewStep: { name: "interview-step", options: { retryLimit: 4, retryDelay: 5, retryBackoff: true, retryDelayMax: 120, expireInSeconds: 300 } },
   /** Embed approved protocol cards. */
   embedCards: { name: "embed-cards", options: { retryLimit: 5, retryDelay: 30, retryBackoff: true, retryDelayMax: 900, expireInSeconds: 600 } },
+  /** Alert the sales person that a chat was handed over (silently) to them. */
+  notifyHandoff: { name: "notify-handoff", options: { retryLimit: 5, retryDelay: 10, retryBackoff: true, retryDelayMax: 300, expireInSeconds: 120 } },
 } as const satisfies Record<string, { name: string; options: QueueOptions }>;
 
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES]["name"];

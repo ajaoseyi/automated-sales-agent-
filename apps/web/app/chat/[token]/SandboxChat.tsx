@@ -71,7 +71,11 @@ export function SandboxChat(props: { token: string; messages: SandboxMsg[]; stat
         ))}
       </ol>
       {waiting && <p className="typing" role="status">Typing</p>}
-      {paused && <p className="notice small" role="status">A teammate has been asked to continue this chat. (In this test, nobody is watching — start a new chat to try again.)</p>}
+      {paused && (
+        <p className="notice small" role="status">
+          <strong>Test note:</strong> the assistant has quietly handed this chat to your team and alerted them. A real customer sees nothing — a teammate just carries on from the business phone. Start a new chat to test again.
+        </p>
+      )}
       <div ref={endRef} />
       <form
         className="row chat-input"

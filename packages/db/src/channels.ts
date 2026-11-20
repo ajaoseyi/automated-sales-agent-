@@ -91,7 +91,10 @@ export async function recordInboundMessage(trx: Tx, businessId: string, m: Inbou
 
   await trx
     .updateTable("conversations")
-    .set({ last_message_at: sql`now()`, ...(status !== conversation.status ? { status, escalation_reason: null, assigned_to: null } : {}) })
+    .set({
+      last_message_at: sql`now()`,
+      ...(status !== conversation.status ? { status, escalation_reason: null, assigned_to: null, paused_at: null, handoff_notified_at: null } : {}),
+    })
     .where("id", "=", conversation.id)
     .execute();
   return { conversationId: conversation.id, messageId: message.id, status };
@@ -101,18 +104,93 @@ export async function recordInboundMessage(trx: Tx, businessId: string, m: Inbou
 export const HANDOFF_WINDOW_HOURS = 12;
 
 /**
- * True when nobody on the business side (the agent's handoff message or a human
- * teammate) has sent anything in the last HANDOFF_WINDOW_HOURS.
+ * True when the business side has been quiet for HANDOFF_WINDOW_HOURS: nothing
+ * sent since the chat was paused. Handoffs are silent (no message), so the
+ * pause time itself starts the clock; a teammate's reply restarts it.
  */
 async function handoffExpired(trx: Tx, conversationId: string): Promise<boolean> {
-  const last = await trx
-    .selectFrom("messages")
-    .select(sql<boolean>`created_at < now() - make_interval(hours => ${HANDOFF_WINDOW_HOURS})`.as("expired"))
-    .where("conversation_id", "=", conversationId)
-    .where("direction", "=", "outbound")
-    .orderBy("created_at", "desc")
+  const row = await trx
+    .selectFrom("conversations")
+    .select(
+      sql<boolean>`coalesce(greatest(paused_at, (select max(m.created_at) from messages m where m.conversation_id = conversations.id and m.direction = 'outbound')), last_message_at)
+        < now() - make_interval(hours => ${HANDOFF_WINDOW_HOURS})`.as("expired"),
+    )
+    .where("id", "=", conversationId)
     .executeTakeFirst();
-  return last ? last.expired : true;
+  return row ? row.expired : true;
+}
+
+// ---------------------------------------------------------------- teammate replies from the phone
+export interface HumanEcho {
+  /** Business number id the message was sent from. */
+  externalAccountId: string;
+  /** Customer's WhatsApp id. */
+  customerWaId: string;
+  text: string | null;
+  channelMessageId: string;
+}
+
+/**
+ * A message a teammate sent from the WhatsApp Business app on the same number
+ * (coexistence "echo"). Stored as a human message. If the agent was handling
+ * the chat, it goes quiet: a person has taken over. Run inside withSystem.
+ * Returns null for duplicates.
+ */
+export async function recordHumanEcho(trx: Tx, businessId: string, e: HumanEcho): Promise<{ conversationId: string; paused: boolean } | null> {
+  const account = await trx
+    .selectFrom("channel_accounts")
+    .select("id")
+    .where("provider", "=", "whatsapp_cloud")
+    .where("external_id", "=", e.externalAccountId)
+    .executeTakeFirstOrThrow();
+  const customer = await trx
+    .insertInto("customers")
+    .values({ business_id: businessId, channel: "whatsapp", channel_user_id: e.customerWaId, name: null })
+    .onConflict((oc) => oc.columns(["business_id", "channel", "channel_user_id"]).doUpdateSet({ channel: "whatsapp" }))
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  let conversation = await trx
+    .selectFrom("conversations")
+    .select(["id", "status"])
+    .where("customer_id", "=", customer.id)
+    .where("channel_account_id", "=", account.id)
+    .where("status", "!=", "closed")
+    .orderBy("last_message_at", "desc")
+    .executeTakeFirst();
+  conversation ??= await trx
+    .insertInto("conversations")
+    .values({
+      business_id: businessId,
+      customer_id: customer.id,
+      channel: "whatsapp",
+      channel_account_id: account.id,
+      status: "paused_for_human",
+      paused_at: sql`now()`,
+      escalation_reason: "teammate started the chat from the phone",
+    })
+    .returning(["id", "status"])
+    .executeTakeFirstOrThrow();
+  const msg = await trx
+    .insertInto("messages")
+    .values({ business_id: businessId, conversation_id: conversation.id, direction: "outbound", sender: "human", text: e.text, channel_message_id: e.channelMessageId })
+    .onConflict((oc) => oc.columns(["business_id", "channel_message_id"]).where("channel_message_id", "is not", null).doNothing())
+    .returning("id")
+    .executeTakeFirst();
+  if (!msg) return null;
+  const takeOver = conversation.status === "agent";
+  await trx
+    .updateTable("conversations")
+    .set({
+      last_message_at: sql`now()`,
+      ...(takeOver ? { status: "paused_for_human" as const, paused_at: sql`now()`, escalation_reason: "teammate replied from the phone" } : {}),
+    })
+    .where("id", "=", conversation.id)
+    .execute();
+  await trx
+    .insertInto("usage_events")
+    .values({ business_id: businessId, kind: "message", channel: "whatsapp", direction: "outbound", sender: "human", conversation_id: conversation.id })
+    .execute();
+  return { conversationId: conversation.id, paused: takeOver };
 }
 
 // ---------------------------------------------------------------- sandbox

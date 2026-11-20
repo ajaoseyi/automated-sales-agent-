@@ -1,4 +1,5 @@
-import { SANDBOX_CHANNEL, sql, type BusinessJob, type Db, type Tx } from "@sa/db";
+import type { PgBoss } from "pg-boss";
+import { QUEUES, SANDBOX_CHANNEL, sql, type BusinessJob, type Db, type Tx } from "@sa/db";
 import { chatWithTools, llmAvailable, traced, withTraceAttributes, type ChatMessage, type ToolChatMessage, type ToolSpec, type TraceHandle } from "@sa/llm";
 import { openSession, openToken } from "@sa/mcp";
 import { businessHandler } from "../handler";
@@ -8,7 +9,7 @@ import { bookingConfig, bookingLinkTool, bookingPromptSection } from "../agent/b
 import { photosPromptSection, photosTool, type PhotoRef, type ProductPhotos } from "../agent/photos";
 import { newSalesState, salesTools, type CatalogProduct, type Limits, type Quote, type Zone } from "../agent/sales";
 import { amountsIn, customerAmounts, guardReply, type GuardContext } from "../agent/guard";
-import { sandboxAdapter, whatsappAdapter, type ChannelAdapter } from "../agent/channel";
+import { sandboxAdapter, whatsappAdapter, type ChannelAdapter, type SentPhoto } from "../agent/channel";
 import { redactText } from "../extract/redact";
 
 export interface AgentTurnJob extends BusinessJob {
@@ -18,7 +19,8 @@ export interface AgentTurnJob extends BusinessJob {
 }
 
 const HISTORY_LIMIT = 20;
-const FALLBACK_HANDOFF = "Let me confirm that with the team — a teammate will reply here shortly 🙏🏾";
+/** Logged only: a blocked reply leads to a silent handoff, so this is never sent. */
+const FALLBACK_HANDOFF = "(blocked by the guard; handed to a teammate)";
 
 /**
  * One customer turn: load the business facts and recent chat, ask the model
@@ -29,20 +31,20 @@ const FALLBACK_HANDOFF = "Let me confirm that with the team — a teammate will 
  * messages produces one reply. The LLM calls and the send happen outside any
  * transaction so no DB connection is held while waiting on the network.
  */
-export function agentTurnHandler(db: Db) {
+export function agentTurnHandler(db: Db, boss: PgBoss) {
   return businessHandler<AgentTurnJob>(db, ({ job, tx }) => {
     const { businessId, conversationId, messageId } = job.data;
     // One Langfuse trace per turn; all turns of a conversation share a session.
     return withTraceAttributes(
       { traceName: "agent-turn", sessionId: conversationId, tags: ["agent"], metadata: { businessId, messageId, jobId: job.id } },
-      () => traced("agent-turn", { type: "agent" }, (obs) => runTurn(job.data, tx, obs)),
+      () => traced("agent-turn", { type: "agent" }, (obs) => runTurn(job.data, tx, obs, boss)),
     );
   });
 }
 
 type TxRunner = <R>(fn: (trx: Tx) => Promise<R>) => Promise<R>;
 
-async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, tx: TxRunner, obs: TraceHandle): Promise<void> {
+async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, tx: TxRunner, obs: TraceHandle, boss: PgBoss): Promise<void> {
   const turn = await tx((trx) => loadTurn(trx, businessId, conversationId, messageId));
   if (!turn) {
     obs.update({ output: { skipped: "superseded, paused, already answered, or not a channel we send on" } });
@@ -121,7 +123,7 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
       [
         ...base,
         { role: "assistant", content: reply.text },
-        { role: "user", content: `[Internal check — not from the customer] Your last message can't be sent: ${check.problems.join(" ")} Rewrite the whole message for the customer. If you can't give a correct amount, say a teammate will confirm it.` },
+        { role: "user", content: `[Internal check — not from the customer] Your last message can't be sent: ${check.problems.join(" ")} Rewrite the whole message for the customer. If you can't give a correct amount, call no tools and reply with only: HANDOFF: cannot confirm amount` },
       ],
       [],
     ).catch(() => null);
@@ -147,13 +149,23 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
     ...(guardNote ? { level: "WARNING" as const, statusMessage: `guard ${guardNote.slice(0, 200)}` } : {}),
   });
 
-  const sent = await channel.sendText(reply.text);
-  if (!sent.ok) {
-    console.error(`[agent-turn] ${sent.reason}; not retrying`);
-    obs.update({ level: "ERROR", statusMessage: `send failed: ${sent.reason}` });
-    return;
+  // Silent handoff: nothing goes to the customer. The agent goes quiet in this chat
+  // and the sales person is alerted to carry on from the same number.
+  const silent = !!reply.handoffReason;
+  let sentId: string | null = null;
+  let sentPhotos: SentPhoto[] = [];
+  if (!silent) {
+    const sent = await channel.sendText(reply.text);
+    if (!sent.ok) {
+      console.error(`[agent-turn] ${sent.reason}; not retrying`);
+      obs.update({ level: "ERROR", statusMessage: `send failed: ${sent.reason}` });
+      return;
+    }
+    sentId = sent.id;
+    sentPhotos = await channel.sendPhotos(images);
+  } else {
+    obs.update({ output: `(silent handoff — not sent) ${reply.text}` });
   }
-  const sentPhotos = await channel.sendPhotos(images);
 
   await tx(async (trx) => {
     if (toolCalls.length) {
@@ -173,10 +185,12 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
         )
         .execute();
     }
-    await trx
-      .insertInto("messages")
-      .values({ business_id: businessId, conversation_id: conversationId, direction: "outbound", sender: "agent", text: reply.text, channel_message_id: sent.id })
-      .execute();
+    if (!silent) {
+      await trx
+        .insertInto("messages")
+        .values({ business_id: businessId, conversation_id: conversationId, direction: "outbound", sender: "agent", text: reply.text, channel_message_id: sentId })
+        .execute();
+    }
     if (sentPhotos.length) {
       await trx
         .insertInto("messages")
@@ -198,25 +212,30 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
       .updateTable("conversations")
       .set({
         last_message_at: sql`now()`,
-        ...(reply.handoffReason ? { status: "paused_for_human" as const, escalation_reason: reply.handoffReason } : {}),
+        ...(silent ? { status: "paused_for_human" as const, escalation_reason: reply.handoffReason, paused_at: sql`now()`, handoff_notified_at: null } : {}),
       })
       .where("id", "=", conversationId)
       .execute();
-    await trx
-      .insertInto("usage_events")
-      .values(
-        Array.from({ length: 1 + sentPhotos.length }, () => ({
-          business_id: businessId,
-          kind: "message",
-          channel: channel.channel,
-          direction: "outbound" as const,
-          sender: "agent" as const,
-          conversation_id: conversationId,
-        })),
-      )
-      .execute();
+    if (!silent) {
+      await trx
+        .insertInto("usage_events")
+        .values(
+          Array.from({ length: 1 + sentPhotos.length }, () => ({
+            business_id: businessId,
+            kind: "message",
+            channel: channel.channel,
+            direction: "outbound" as const,
+            sender: "agent" as const,
+            conversation_id: conversationId,
+          })),
+        )
+        .execute();
+    }
   });
-  if (reply.handoffReason) console.log(`[agent-turn] conversation ${conversationId} handed to a human: ${reply.handoffReason}`);
+  if (silent) {
+    console.log(`[agent-turn] conversation ${conversationId} handed to a human (silently): ${reply.handoffReason}`);
+    await boss.send(QUEUES.notifyHandoff.name, { businessId, conversationId, reason: reply.handoffReason! }, { singletonKey: conversationId });
+  }
 }
 
 /** A pending order from a tool-computed quote (prices re-derived from the catalog, never from the model). */

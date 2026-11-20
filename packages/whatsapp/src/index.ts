@@ -85,6 +85,42 @@ export function parseWebhook(body: unknown): ParsedInbound[] {
   return out;
 }
 
+export interface ParsedEcho {
+  /** Business number the teammate sent from. */
+  phoneNumberId: string;
+  /** Customer's WhatsApp id (international number, no +). */
+  to: string;
+  messageId: string;
+  type: string;
+  text: string;
+  timestamp: Date;
+}
+
+/**
+ * Messages a teammate sent from the WhatsApp Business app on the same number
+ * (coexistence, webhook field "smb_message_echoes"). Edits and deletions are
+ * ignored; echoes without a phone-number recipient (username-only) are skipped.
+ */
+export function parseEchoes(body: unknown): ParsedEcho[] {
+  const b = body as WebhookBody & { entry?: { changes?: { value?: { message_echoes?: Record<string, any>[] } }[] }[] };
+  if (b?.object !== "whatsapp_business_account") return [];
+  const out: ParsedEcho[] = [];
+  for (const entry of b.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      if (change.field !== "smb_message_echoes") continue;
+      const v = change.value as { metadata?: { phone_number_id?: string }; message_echoes?: Record<string, any>[] } | undefined;
+      const phoneNumberId = v?.metadata?.phone_number_id;
+      if (!phoneNumberId) continue;
+      for (const m of v?.message_echoes ?? []) {
+        const type = String(m.type ?? "unknown");
+        if (typeof m.to !== "string" || typeof m.id !== "string" || type === "revoke" || type === "edit") continue;
+        out.push({ phoneNumberId, to: m.to, messageId: m.id, type, text: messageText(m, type), timestamp: new Date(Number(m.timestamp ?? 0) * 1000 || Date.now()) });
+      }
+    }
+  }
+  return out;
+}
+
 function messageText(m: Record<string, any>, type: string): string {
   switch (type) {
     case "text":

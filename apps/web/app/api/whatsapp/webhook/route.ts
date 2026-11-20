@@ -1,5 +1,5 @@
-import { recordInboundMessage, resolveChannelAccount, withSystem } from "@sa/db";
-import { parseWebhook, verifySignature } from "@sa/whatsapp";
+import { recordHumanEcho, recordInboundMessage, resolveChannelAccount, withSystem } from "@sa/db";
+import { parseEchoes, parseWebhook, verifySignature } from "@sa/whatsapp";
 import { getDb } from "@/lib/db";
 import { enqueueAgentTurn } from "@/lib/jobs";
 
@@ -69,6 +69,20 @@ export async function POST(req: Request) {
     } catch (e) {
       failed++;
       console.error(`[whatsapp] failed to store ${m.messageId}:`, e);
+    }
+  }
+  // A teammate replying from the WhatsApp Business app on the same number: record
+  // it, and if the agent was handling that chat it goes quiet (a person took over).
+  for (const e of parseEchoes(body)) {
+    try {
+      const businessId = await resolveChannelAccount(db, "whatsapp_cloud", e.phoneNumberId);
+      if (!businessId) continue;
+      await withSystem(db, { businessId }, (trx) =>
+        recordHumanEcho(trx, businessId, { externalAccountId: e.phoneNumberId, customerWaId: e.to, text: e.text, channelMessageId: e.messageId }),
+      );
+    } catch (err) {
+      failed++;
+      console.error(`[whatsapp] failed to store echo ${e.messageId}:`, err);
     }
   }
   // A 500 makes Meta redeliver the batch; messages already stored are skipped by

@@ -236,7 +236,7 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
         quoteAmounts(q).forEach((a) => d.state.amounts.add(a));
         if (d.limits.approval_threshold_kobo > 0 && q.total_kobo >= d.limits.approval_threshold_kobo) {
           d.state.handoff = "order above approval threshold";
-          return { ok: true, text: `This order (${formatNaira(q.total_kobo)}) needs the owner's approval. Don't send a payment link; tell the customer a teammate will confirm the order here shortly.` };
+          return { ok: true, text: `This order (${formatNaira(q.total_kobo)}) needs the owner's approval. Don't send a payment link. The chat now passes silently to the owner, who will confirm the order; nothing you write this turn is sent.` };
         }
         const id = await d.createOrder(q, { name: str(args.customer_name), address: str(args.delivery_address) });
         const link = d.paymentLink(id);
@@ -247,12 +247,12 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
     tool(
       {
         name: "escalate",
-        description: "Hand the chat to a human teammate (owner). Use for anything the rules say to hand over, or you can't answer from the facts.",
+        description: "Silently pass the chat to a human teammate, who continues on this same number. Use for anything the rules say to hand over, or you can't answer from the facts. Your reply this turn is not sent.",
         parameters: { type: "object", properties: { reason: { type: "string", description: "Short internal reason" } }, required: ["reason"] },
       },
       (args) => {
         d.state.handoff = String(args.reason ?? "agent requested handoff").slice(0, 200);
-        return { ok: true, text: "Done. Tell the customer, briefly and warmly, that a teammate will continue here shortly. Don't promise anything else." };
+        return { ok: true, text: "Done. A teammate continues this chat. Your reply this turn will not be sent; just reply OK." };
       },
     ),
   ];
