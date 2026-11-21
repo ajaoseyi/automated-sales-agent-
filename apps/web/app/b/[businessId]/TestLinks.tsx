@@ -13,24 +13,24 @@ export function TestLinks({ businessId, links, readOnly }: { businessId: string;
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   return (
-    <div className="stack">
+    <>
       {fresh && (
-        <div className="preview">
-          <p className="small"><strong>Your test link</strong> — copy it now; it won&apos;t be shown again. Anyone with it can chat with your agent.</p>
-          <div className="row">
+        <div className="stack-sm">
+          <p className="tiny"><strong>Your test link.</strong> Copy it now; it won&apos;t be shown again. Anyone with it can chat with your agent.</p>
+          <div className="link-box">
             <input readOnly value={fresh} aria-label="Test chat link" onFocus={(e) => e.currentTarget.select()} />
-            <button type="button" className="secondary small-button" onClick={() => { void navigator.clipboard?.writeText(fresh); setCopied(true); }}>{copied ? "Copied" : "Copy"}</button>
-            <a className="button small-button" href={fresh} target="_blank" rel="noopener noreferrer">Open</a>
+            <button type="button" className="quiet" onClick={() => { void navigator.clipboard?.writeText(fresh); setCopied(true); }}>{copied ? "Copied" : "Copy"}</button>
           </div>
+          <a className="button small-button" href={fresh} target="_blank" rel="noopener noreferrer">Open test chat</a>
         </div>
       )}
       {links.length > 0 && (
         <ul className="plain">
           {links.map((l) => (
-            <li key={l.id} className="row" style={{ justifyContent: "space-between" }}>
-              <span>{l.label ?? "Test link"} <span className="muted small">· created {l.created}</span></span>
+            <li key={l.id} className="row between">
+              <span className="small">{l.label ?? "Test link"} <span className="muted tiny">· created {l.created}</span></span>
               {!readOnly && (
-                <button type="button" className="secondary small-button" disabled={pending} onClick={() => start(async () => { const r = await revokeTestLink(businessId, l.id); if (r.error) setError(r.error); router.refresh(); })}>
+                <button type="button" className="text small-button" disabled={pending} onClick={() => start(async () => { const r = await revokeTestLink(businessId, l.id); if (r.error) setError(r.error); router.refresh(); })}>
                   Turn off
                 </button>
               )}
@@ -38,14 +38,12 @@ export function TestLinks({ businessId, links, readOnly }: { businessId: string;
           ))}
         </ul>
       )}
-      {!readOnly && (
-        <div>
-          <button type="button" disabled={pending} onClick={() => start(async () => { setError(null); setCopied(false); const r = await createTestLink(businessId, "Test link"); if (r.error) setError(r.error); else setFresh(r.url ?? null); router.refresh(); })}>
-            {pending ? "Creating…" : "Create a test chat link"}
-          </button>
-        </div>
+      {!readOnly && !fresh && (
+        <button type="button" className="small-button push" disabled={pending} onClick={() => start(async () => { setError(null); setCopied(false); const r = await createTestLink(businessId, "Test link"); if (r.error) setError(r.error); else setFresh(r.url ?? null); router.refresh(); })}>
+          {pending ? "Creating…" : "Create a test chat link"}
+        </button>
       )}
       {error && <p className="error small" role="alert">{error}</p>}
-    </div>
+    </>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { deleteProductImage } from "../actions";
 
 export interface ProductPhotoItem {
@@ -15,12 +16,36 @@ const MAX_MB = 5;
 /**
  * Photos per saved product. Uploads go straight to the API (separate from the
  * step's Save). The agent sends these when a customer asks to see something.
+ *
+ * `justAdded` > 0 means the owner just saved new products and was sent back
+ * here: scroll to this panel, say why, and offer the way on to the next step.
  */
-export function ProductPhotos({ businessId, products, readOnly }: { businessId: string; products: ProductPhotoItem[]; readOnly: boolean }) {
+export function ProductPhotos({
+  businessId,
+  products,
+  readOnly,
+  justAdded = 0,
+  continueHref,
+  agent = "Your agent",
+}: {
+  agent?: string;
+  businessId: string;
+  products: ProductPhotoItem[];
+  readOnly: boolean;
+  justAdded?: number;
+  continueHref?: string;
+}) {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   const [, startTransition] = useTransition();
+  const ref = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (justAdded > 0) ref.current?.scrollIntoView({ block: "start" });
+  }, [justAdded]);
+
+  const missing = products.filter((p) => p.imageIds.length === 0).length;
 
   async function upload(p: ProductPhotoItem, files: FileList | null, input: HTMLInputElement) {
     const list = Array.from(files ?? []);
@@ -60,28 +85,34 @@ export function ProductPhotos({ businessId, products, readOnly }: { businessId: 
   }
 
   return (
-    <section className="stack product-photos" aria-labelledby="product-photos-heading">
-      <div>
-        <h2 id="product-photos-heading">Product photos</h2>
-        <p className="muted small">
-          The agent sends these on WhatsApp when a customer asks to see a product. JPG or PNG, up to {MAX_MB} MB each. New products appear here once the list is saved.
+    <section ref={ref} className="card product-photos" aria-labelledby="product-photos-heading">
+      {justAdded > 0 && (
+        <p className="notice ok" role="status">
+          Saved {justAdded} new product{justAdded === 1 ? "" : "s"}. Add photos so {agent} can show them to customers, then continue to Delivery.
         </p>
+      )}
+      <div className="card-head">
+        <div>
+          <h2 id="product-photos-heading">Product photos</h2>
+          <p>{agent} sends these on WhatsApp when a customer asks to see a product. JPG or PNG, up to {MAX_MB} MB each.</p>
+        </div>
+        {products.length > 0 && <span className={`chip ${missing ? "chip-warn" : "chip-ok"}`}>{missing ? `${missing} without photos` : "All have photos"}</span>}
       </div>
-      <p className="small" role="status" aria-live="polite">{busy}</p>
+      {busy && <p className="small muted" role="status" aria-live="polite">{busy}</p>}
       {errors.length > 0 && (
         <ul className="error small error-list" role="alert">
           {errors.map((e, i) => <li key={i}>{e}</li>)}
         </ul>
       )}
       {products.length === 0 ? (
-        <p className="muted empty">Save your product list first, then add photos here.</p>
+        <p className="empty">Save your list first. You&apos;ll come straight back here to add photos.</p>
       ) : (
-        <ul className="plain photo-list">
+        <ul className="photo-list">
           {products.map((p) => (
             <li key={p.id} className="photo-row">
-              <div className="photo-row-head">
+              <div>
                 <strong>{p.name}</strong>
-                {p.variant && <span className="muted small"> {p.variant}</span>}
+                {p.variant && <span className="muted small"> · {p.variant}</span>}
                 <span className="muted small"> · {p.imageIds.length ? `${p.imageIds.length} photo${p.imageIds.length === 1 ? "" : "s"}` : "no photos"}</span>
               </div>
               <div className="thumbs">
@@ -107,6 +138,12 @@ export function ProductPhotos({ businessId, products, readOnly }: { businessId: 
             </li>
           ))}
         </ul>
+      )}
+      {continueHref && products.length > 0 && (
+        <div className="step-actions">
+          <span className="muted small">{missing === 0 ? "Every product has a photo." : `You can add the rest later.`}</span>
+          <Link href={continueHref} className="button" aria-disabled={!!busy}>Continue to Delivery</Link>
+        </div>
       )}
     </section>
   );

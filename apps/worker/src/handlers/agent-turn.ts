@@ -8,7 +8,7 @@ import { loadAgentTools, runToolLoop, toolsPromptSection, type AgentTools, type 
 import { bookingConfig, bookingLinkTool, bookingPromptSection } from "../agent/booking";
 import { photosPromptSection, photosTool, type PhotoRef, type ProductPhotos } from "../agent/photos";
 import { newSalesState, salesTools, type CatalogProduct, type Limits, type Quote, type Zone } from "../agent/sales";
-import { amountsIn, customerAmounts, guardReply, type GuardContext } from "../agent/guard";
+import { amountsIn, customerAmounts, guardReply, urlsIn, type GuardContext } from "../agent/guard";
 import { sandboxAdapter, whatsappAdapter, type ChannelAdapter, type SentPhoto } from "../agent/channel";
 import { redactText } from "../extract/redact";
 
@@ -63,25 +63,32 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
 
   let system = buildSystemPrompt(turn.context);
   turn.tools.builtins = [];
-  // Sales tools (always): catalog search, exact quotes, discount check, order + payment link, handoff.
+  // Sales tools (always): catalog search, exact quotes, discount check, ready_to_pay, handoff.
+  // The app never takes money: ready_to_pay either unlocks the business's own
+  // checkout-link tool or hands the chat to a teammate for payment.
   const sales = newSalesState();
+  const checkoutTools = turn.tools.tools.filter((t) => t.purpose === "checkout");
   turn.tools.builtins.push(
     ...salesTools({
       products: turn.catalog.products,
       zones: turn.catalog.zones,
       limits: turn.catalog.limits,
       state: sales,
-      createOrder: (q, customer) => tx((trx) => insertOrder(trx, businessId, conversationId, q, customer)),
-      paymentLink: (id) => `${(process.env.PAYMENT_MOCK_BASE_URL || "https://pay.demo").replace(/\/$/, "")}/pay/${id}`,
+      recordOrder: (q, customer) => tx((trx) => insertOrder(trx, businessId, conversationId, q, customer)),
+      checkoutTools: checkoutTools.map((t) => t.exposed),
     }),
   );
+  turn.tools.gate = (t) =>
+    t.purpose === "checkout" && !sales.checkout
+      ? "call ready_to_pay first with the agreed items and delivery area. It prices the order and checks whether the owner must approve it."
+      : null;
   // Built-in booking link, when the business has set up its booking page.
   const booking = bookingConfig(turn.context.business.identity);
   if (booking) {
     turn.tools.builtins.push(bookingLinkTool(booking));
     system += bookingPromptSection();
   }
-  if (turn.tools.tools.length) system += toolsPromptSection(turn.context.business.name, [...turn.tools.connections.values()]);
+  if (turn.tools.tools.length) system += toolsPromptSection(turn.context.business.name, [...turn.tools.connections.values()], turn.tools.tools);
   // Photos: the owner's uploads, plus image URLs from the business's own lookup tools (channels that can show them).
   const allowUrls = turn.tools.tools.length > 0;
   if (channel.photos && (turn.photos.length || allowUrls)) {
@@ -113,8 +120,12 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
   const links: string[] = out.links;
   const images: PhotoRef[] = out.images;
 
-  // ---- guard: amounts must be real, nothing internal may leak. One rewrite, then hand over.
-  const guardCtx: GuardContext = { ...turn.guard, allowedKobo: new Set([...turn.guard.allowedKobo, ...sales.amounts]) };
+  // ---- guard: amounts must be real, links must come from the business, nothing internal may leak. One rewrite, then hand over.
+  const guardCtx: GuardContext = {
+    ...turn.guard,
+    allowedKobo: new Set([...turn.guard.allowedKobo, ...sales.amounts]),
+    allowedUrls: new Set([...(turn.guard.allowedUrls ?? []), ...out.seenUrls, ...links]),
+  };
   let reply: ParsedReply = parseAgentReply(out.text);
   let check = guardReply(reply.text, guardCtx);
   let guardNote: string | null = null;
@@ -145,7 +156,7 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
   if (link && !reply.text.includes(link) && !reply.handoffReason?.startsWith("guard:")) reply.text = `${reply.text.replace(/https?:\/\/\S+/g, "").trim()}\n\n${link}`.trim();
   obs.update({
     output: reply.text,
-    metadata: { handoffReason: reply.handoffReason ?? null, toolCalls: toolCalls.length, photosQueued: images.length, guard: guardNote, order: sales.order?.id ?? null },
+    metadata: { handoffReason: reply.handoffReason ?? null, toolCalls: toolCalls.length, photosQueued: images.length, guard: guardNote, order: sales.checkout?.orderId ?? null },
     ...(guardNote ? { level: "WARNING" as const, statusMessage: `guard ${guardNote.slice(0, 200)}` } : {}),
   });
 
@@ -190,6 +201,10 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
         .insertInto("messages")
         .values({ business_id: businessId, conversation_id: conversationId, direction: "outbound", sender: "agent", text: reply.text, channel_message_id: sentId })
         .execute();
+      // Keep the business's checkout link that went out with the agreed order.
+      if (sales.checkout && link) {
+        await trx.updateTable("orders").set({ payment_link: link, updated_at: sql`now()` }).where("id", "=", sales.checkout.orderId).execute();
+      }
     }
     if (sentPhotos.length) {
       await trx
@@ -238,14 +253,18 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
   }
 }
 
-/** A pending order from a tool-computed quote (prices re-derived from the catalog, never from the model). */
+/**
+ * What was agreed in chat, from a tool-computed quote (prices re-derived from the
+ * catalog, never from the model). A record only: no money moves through the app;
+ * the customer pays on the business's own checkout or to a teammate.
+ */
 async function insertOrder(trx: Tx, businessId: string, conversationId: string, q: Quote, customer: { name?: string; address?: string }): Promise<string> {
   const row = await trx
     .insertInto("orders")
     .values({
       business_id: businessId,
       conversation_id: conversationId,
-      items: JSON.stringify(q.lines.map((l) => ({ product_id: l.productId, name: l.name, variant: l.variant, qty: l.qty, unit_price_kobo: l.unit_kobo }))),
+      items: JSON.stringify(q.lines.map((l) => ({ product_id: l.productId, name: l.name, variant: l.variant, option: l.option, qty: l.qty, unit_price_kobo: l.unit_kobo }))),
       delivery_zone: q.zone?.zone ?? null,
       delivery_fee_kobo: q.delivery_kobo,
       total_kobo: q.total_kobo,
@@ -253,8 +272,6 @@ async function insertOrder(trx: Tx, businessId: string, conversationId: string, 
     })
     .returning("id")
     .executeTakeFirstOrThrow();
-  const link = `${(process.env.PAYMENT_MOCK_BASE_URL || "https://pay.demo").replace(/\/$/, "")}/pay/${row.id}`;
-  await trx.updateTable("orders").set({ payment_link: link }).where("id", "=", row.id).execute();
   return row.id;
 }
 
@@ -360,6 +377,19 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     ...amountsIn(products.map((p) => p.description)),
     ...customerAmounts(inbound),
   ]);
+  // Links the agent may send besides this turn's tool links: the business's own
+  // facts and links already sent in this chat. Never a link a customer pasted.
+  const allowedUrls = new Set(
+    urlsIn([
+      business.about,
+      business.where_when,
+      ...Object.values(business.identity ?? {}).filter((v): v is string => typeof v === "string"),
+      ...cards.map((c) => c.rule_summary),
+      ...faqs.flatMap((f) => [f.a ?? f.answer, f.q ?? f.question]),
+      ...products.map((p) => p.description),
+      ...rows.filter((r) => r.direction === "outbound").map((r) => r.text),
+    ]),
+  );
 
   return {
     context: {
@@ -378,7 +408,7 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     photos: channel.kind === "whatsapp" ? await loadProductPhotos(trx) : [],
     channel,
     catalog: { products, zones, limits },
-    guard: { allowedKobo, secrets: [...new Set(escalations.map((e) => e.escalation_contact).filter((c): c is string => !!c))], internalTexts: internal },
+    guard: { allowedKobo, allowedUrls, secrets: [...new Set(escalations.map((e) => e.escalation_contact).filter((c): c is string => !!c))], internalTexts: internal },
   };
 }
 

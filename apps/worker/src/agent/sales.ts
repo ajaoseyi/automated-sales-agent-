@@ -32,6 +32,8 @@ export interface QuoteLine {
   productId: string;
   name: string;
   variant: string | null;
+  /** The option the customer picked (size, colour, …), when they said one. */
+  option: string | null;
   qty: number;
   unit_kobo: number;
   line_kobo: number;
@@ -51,10 +53,15 @@ export interface SalesState {
   /** Every amount a tool reported this turn (the guard allows these). */
   amounts: Set<number>;
   quotes: Quote[];
-  order: { id: string; total_kobo: number; link: string } | null;
+  /**
+   * Set by ready_to_pay: the agreed order was priced from the catalog, cleared
+   * against the approval threshold and recorded. Only then may the business's
+   * checkout tool be called.
+   */
+  checkout: { orderId: string; total_kobo: number } | null;
   handoff: string | null;
 }
-export const newSalesState = (): SalesState => ({ amounts: new Set(), quotes: [], order: null, handoff: null });
+export const newSalesState = (): SalesState => ({ amounts: new Set(), quotes: [], checkout: null, handoff: null });
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const label = (p: { name: string; variant: string | null }) => (p.variant ? `${p.name} (${p.variant})` : p.name);
@@ -95,7 +102,7 @@ export function findZone(zones: Zone[], area: string): Zone | { error: string } 
 }
 
 export interface QuoteInput {
-  items: { product: string; quantity: number }[];
+  items: { product: string; quantity: number; option?: string | null }[];
   delivery_area?: string | null;
   discount_pct?: number | null;
 }
@@ -111,7 +118,8 @@ export function priceOrder(input: QuoteInput, products: CatalogProduct[], zones:
     const p = findProduct(products, String(it?.product ?? ""));
     if ("error" in p) return p;
     if (!p.in_stock) return { error: `${label(p)} is out of stock. Don't quote it; offer an alternative.` };
-    lines.push({ productId: p.id, name: p.name, variant: p.variant, qty, unit_kobo: p.price_kobo, line_kobo: p.price_kobo * qty });
+    const option = typeof it?.option === "string" && it.option.trim() ? it.option.trim().slice(0, 80) : null;
+    lines.push({ productId: p.id, name: p.name, variant: p.variant, option, qty, unit_kobo: p.price_kobo, line_kobo: p.price_kobo * qty });
   }
   const subtotal = lines.reduce((s, l) => s + l.line_kobo, 0);
   const pct = Number(input.discount_pct ?? 0);
@@ -128,8 +136,11 @@ export function priceOrder(input: QuoteInput, products: CatalogProduct[], zones:
   return { lines, subtotal_kobo: subtotal, discount_pct: pct, discount_kobo: discount, zone, delivery_kobo: delivery, total_kobo: subtotal - discount + delivery };
 }
 
+/** "Ankara Wrap Dress, size M" when an option was picked, else the catalog label. */
+const lineLabel = (l: QuoteLine) => (l.option ? `${l.name}, ${l.option}` : label(l));
+
 export function describeQuote(q: Quote): string {
-  const rows = q.lines.map((l) => `- ${l.qty} × ${label(l)} @ ${formatNaira(l.unit_kobo)} = ${formatNaira(l.line_kobo)}`);
+  const rows = q.lines.map((l) => `- ${l.qty} × ${lineLabel(l)} @ ${formatNaira(l.unit_kobo)} = ${formatNaira(l.line_kobo)}`);
   rows.push(`Subtotal: ${formatNaira(q.subtotal_kobo)}`);
   if (q.discount_kobo) rows.push(`Discount (${q.discount_pct}%): -${formatNaira(q.discount_kobo)}`);
   if (q.zone) rows.push(`Delivery to ${q.zone.zone}: ${formatNaira(q.delivery_kobo)}${q.zone.eta ? ` (${q.zone.eta})` : ""}`);
@@ -146,19 +157,29 @@ const itemsSchema = {
   description: "What the customer wants",
   items: {
     type: "object",
-    properties: { product: { type: "string", description: "Exact product name from the catalog" }, quantity: { type: "integer", minimum: 1 } },
+    properties: {
+      product: { type: "string", description: "Exact product name from the catalog" },
+      quantity: { type: "integer", minimum: 1 },
+      option: { type: "string", description: "The size, colour or other option the customer chose, if the product has options (e.g. \"size M\")" },
+    },
     required: ["product", "quantity"],
   },
 };
+
+export const READY_TO_PAY = "ready_to_pay";
 
 export interface SalesDeps {
   products: CatalogProduct[];
   zones: Zone[];
   limits: Limits;
   state: SalesState;
-  /** Store a pending order and return its id (system actor, RLS-scoped). */
-  createOrder(q: Quote, customer: { name?: string; address?: string; phone_note?: string }): Promise<string>;
-  paymentLink(orderId: string): string;
+  /** Record what was agreed (system actor, RLS-scoped) and return the order id. No money moves. */
+  recordOrder(q: Quote, customer: { name?: string; address?: string }): Promise<string>;
+  /**
+   * Names (as the model sees them) of the business's own checkout-link tools.
+   * Empty: the business has no online checkout, so a teammate takes the payment.
+   */
+  checkoutTools: string[];
 }
 
 export function salesTools(d: SalesDeps): BuiltinTool[] {
@@ -215,8 +236,10 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
     ),
     tool(
       {
-        name: "create_order_and_payment_link",
-        description: "When the customer has confirmed items, delivery area and wants to pay: create the order and get its payment link. Uses the same pricing as quote_order.",
+        name: READY_TO_PAY,
+        description:
+          "Call when the customer has confirmed what they're buying (with size/colour if it has options) and the delivery area, and wants to pay. " +
+          "Prices the order the same way as quote_order and says how the customer pays. You never take payment yourself.",
         parameters: {
           type: "object",
           properties: {
@@ -230,18 +253,29 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
         },
       },
       async (args) => {
-        if (d.state.order) return { ok: true, text: `Already created this turn: order total ${formatNaira(d.state.order.total_kobo)}, link ${d.state.order.link}` };
+        if (d.state.checkout) return { ok: true, text: `Already done this turn (total ${formatNaira(d.state.checkout.total_kobo)}).` };
         const q = priceOrder(args as unknown as QuoteInput, d.products, d.zones, d.limits);
         if ("error" in q) return { ok: false, text: q.error };
         quoteAmounts(q).forEach((a) => d.state.amounts.add(a));
+        const summary = orderSummary(q);
         if (d.limits.approval_threshold_kobo > 0 && q.total_kobo >= d.limits.approval_threshold_kobo) {
-          d.state.handoff = "order above approval threshold";
-          return { ok: true, text: `This order (${formatNaira(q.total_kobo)}) needs the owner's approval. Don't send a payment link. The chat now passes silently to the owner, who will confirm the order; nothing you write this turn is sent.` };
+          d.state.handoff = `Order needs approval: ${summary}`;
+          return { ok: true, text: `This order (${formatNaira(q.total_kobo)}) needs the owner's approval. Don't send any link. The chat now passes silently to the owner, who will confirm the order; nothing you write this turn is sent.` };
         }
-        const id = await d.createOrder(q, { name: str(args.customer_name), address: str(args.delivery_address) });
-        const link = d.paymentLink(id);
-        d.state.order = { id, total_kobo: q.total_kobo, link };
-        return { ok: true, text: `Order created.\n${describeQuote(q)}\nPayment link (send exactly): ${link}`, link };
+        const orderId = await d.recordOrder(q, { name: str(args.customer_name), address: str(args.delivery_address) });
+        if (!d.checkoutTools.length) {
+          // No online checkout: a person shares how to pay and confirms it. Nothing about money is automated.
+          d.state.handoff = `Ready to pay: ${summary}`;
+          return { ok: true, text: "A teammate takes the payment for this business. The chat now passes silently to them with the order details; nothing you write this turn is sent." };
+        }
+        d.state.checkout = { orderId, total_kobo: q.total_kobo };
+        return {
+          ok: true,
+          text:
+            `Agreed order:\n${describeQuote(q)}\n` +
+            `Now call ${d.checkoutTools.join(" or ")} with exactly these items, options, quantities and delivery area, so the business's checkout opens with them already selected. ` +
+            "Send the customer the link it returns, character for character, with the total above. If it fails, call escalate.",
+        };
       },
     ),
     tool(
@@ -256,6 +290,12 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
       },
     ),
   ];
+}
+
+/** One line for the handoff alert: what was agreed and the total. */
+export function orderSummary(q: Quote): string {
+  const items = q.lines.map((l) => `${l.qty} × ${lineLabel(l)}`).join(", ");
+  return `${items}${q.zone ? `, delivery to ${q.zone.zone}` : ""} — total ${formatNaira(q.total_kobo)}`.slice(0, 400);
 }
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 300) : undefined);

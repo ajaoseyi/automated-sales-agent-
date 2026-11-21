@@ -2,8 +2,13 @@ import Link from "next/link";
 import { asUser, requireUser } from "@/lib/session";
 import { createBusinessAction } from "./actions";
 import { TopBar } from "@/components/TopBar";
+import { ArrowRight } from "@/components/icons";
+import { CategoryField } from "./CategoryField";
+import { BRAND } from "@/lib/brand";
 
 export const dynamic = "force-dynamic";
+
+const STEP_NAMES = ["Business", "Products", "Delivery", "Protocols", "Handoff", "Review"];
 
 export default async function Dashboard() {
   const user = await requireUser();
@@ -16,34 +21,70 @@ export default async function Dashboard() {
       .orderBy("businesses.name")
       .execute(),
   );
+  const first = businesses.length === 0;
+
+  const form = (
+    <form action={createBusinessAction} className="card">
+      <div className="card-head">
+        <div>
+          <h2>{first ? "Create your business" : "Add a business"}</h2>
+          <p>You can add more businesses later and invite your team.</p>
+        </div>
+      </div>
+      <div className="field">
+        <label htmlFor="name">Business name <span className="req" aria-hidden>*</span></label>
+        <input id="name" name="name" required minLength={2} maxLength={120} />
+      </div>
+      <CategoryField />
+      <button type="submit">Create business<ArrowRight /></button>
+    </form>
+  );
 
   return (
     <>
       <TopBar email={user.email} />
-      <main className="container">
-        <div className="card">
-          <h1>Your businesses</h1>
-          {businesses.length === 0 ? (
-            <p className="muted">You're not a member of any business yet. Create one below.</p>
-          ) : (
-            <ul className="plain">
-              {businesses.map((b) => (
-                <li key={b.id} className="row" style={{ justifyContent: "space-between" }}>
-                  <span><Link href={`/b/${b.id}`}>{b.name}</Link> <span className="muted">{b.category}</span></span>
-                  <span className="badge">{b.role.replace("_", " ")}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <div className="card">
-          <h2>Create a business</h2>
-          <form action={createBusinessAction} className="stack">
-            <div><label htmlFor="name">Business name</label><input id="name" name="name" required minLength={2} maxLength={120} /></div>
-            <div><label htmlFor="category">Category</label><input id="category" name="category" placeholder="e.g. Fashion & accessories" /></div>
-            <button type="submit">Create business</button>
-          </form>
-        </div>
+      <main className="shell narrow">
+        {first ? (
+          <div className="side-by-side">
+            <section className="welcome">
+              <p className="eyebrow">Welcome to {BRAND}</p>
+              <div className="stack">
+                <h1>Let&apos;s set up your first sales agent.</h1>
+                <p>Six short steps: your business, products, delivery, how you handle tricky chats, and who to call when a human is needed. About 15 minutes.</p>
+              </div>
+              <ol className="step-pills">
+                {STEP_NAMES.map((s, i) => <li key={s}><span>{i + 1}</span>{s}</li>)}
+              </ol>
+            </section>
+            {form}
+          </div>
+        ) : (
+          <>
+            <div className="page-head">
+              <h1>Your businesses</h1>
+              <p>Pick a business to see how its sales agent is doing.</p>
+            </div>
+            <div className="side-by-side">
+              <section className="card" style={{ flex: "999 1 min(420px, 100%)" }}>
+                <ul className="plain biz-list">
+                  {businesses.map((b) => (
+                    <li key={b.id}>
+                      <Link href={`/b/${b.id}`} className="biz">
+                        <span className="biz-initial" aria-hidden>{b.name.slice(0, 1).toUpperCase()}</span>
+                        <span className="stack-sm" style={{ gap: 0 }}>
+                          <span>{b.name}</span>
+                          {b.category && <span className="tiny muted" style={{ fontWeight: 400 }}>{b.category}</span>}
+                        </span>
+                      </Link>
+                      <span className="chip chip-info">{b.role.replace("_", " ")}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+              {form}
+            </div>
+          </>
+        )}
       </main>
     </>
   );

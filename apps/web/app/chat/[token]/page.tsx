@@ -16,9 +16,9 @@ export default async function SandboxPage({ params }: { params: Promise<{ token:
   const businessId = await resolveSandboxToken(getDb(), token);
   if (!businessId) {
     return (
-      <main className="container narrow">
+      <main className="shell narrow" style={{ maxWidth: 520 }}>
         <div className="card">
-          <h1>Link not available</h1>
+          <h1 style={{ fontSize: 32 }}>Link not available</h1>
           <p className="muted">This test link is invalid or has been turned off. Ask the business for a new one.</p>
         </div>
       </main>
@@ -47,23 +47,21 @@ export default async function SandboxPage({ params }: { params: Promise<{ token:
   const agentName = typeof identity.agent_name === "string" && identity.agent_name ? identity.agent_name : `${data.business.name} assistant`;
 
   return (
-    <main className="container narrow sandbox">
-      <div className="card chat-card">
-        <header className="chat-head">
-          <div className="avatar" aria-hidden>{agentName.slice(0, 1).toUpperCase()}</div>
-          <div>
-            <strong>{agentName}</strong>
-            <div className="muted small">{data.business.name} · test chat</div>
-          </div>
-        </header>
-        <p className="test-banner small">This is a test of the sales assistant. Orders and payments here are demo only.</p>
-        <SandboxChat
-          token={token}
-          messages={data.messages.filter((m) => m.text).map((m) => ({ id: m.id, mine: m.direction === "inbound", human: m.sender === "human", text: m.text! }))}
-          status={data.convo?.status ?? "agent"}
-          greeting={typeof identity.greeting === "string" ? identity.greeting : null}
-        />
-      </div>
+    <main className="phone">
+      <header className="phone-head">
+        <div className="agent-mark" aria-hidden>{agentName.slice(0, 1).toUpperCase()}</div>
+        <div>
+          <strong>{agentName}</strong>
+          <span className="sub">{data.business.name} · usually replies instantly</span>
+        </div>
+      </header>
+      <p className="test-banner">Test chat · nothing here reaches real customers. {agentName} never takes payment.</p>
+      <SandboxChat
+        token={token}
+        messages={data.messages.filter((m) => m.text).map((m) => ({ id: m.id, mine: m.direction === "inbound", human: m.sender === "human", text: m.text! }))}
+        status={data.convo?.status ?? "agent"}
+        greeting={typeof identity.greeting === "string" ? identity.greeting : null}
+      />
     </main>
   );
 }

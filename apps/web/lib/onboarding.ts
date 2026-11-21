@@ -1,5 +1,6 @@
 import "server-only";
-import { sql, type Tx } from "@sa/db";
+import { coverageCounts, sql, type Tx } from "@sa/db";
+import { loadDraftProfile } from "./profile";
 
 export const STEPS = [
   { key: "basics", label: "Business basics", short: "Basics" },
@@ -24,6 +25,8 @@ export const MIN_PROTOCOL_ANSWERS = 5;
 export interface Progress {
   done: Record<Exclude<StepKey, "review">, boolean>;
   counts: { products: number; zones: number; answers: number; documents: number; contacts: number };
+  /** Core situations covered by answers or documents (live), and documents still being read. */
+  coverage: ReturnType<typeof coverageCounts> & { reading: number };
   completedAt: Date | null;
   /** Steps required before "Finish onboarding" is allowed. */
   canFinish: boolean;
@@ -50,15 +53,17 @@ export async function getProgress(trx: Tx, businessId: string): Promise<Progress
     documents: await n(trx.selectFrom("documents").select((eb) => eb.fn.countAll().as("n"))),
     contacts: await n(trx.selectFrom("escalation_rules").where("escalation_contact", "is not", null).select((eb) => eb.fn.countAll().as("n"))),
   };
+  const draft = await loadDraftProfile(trx);
+  const coverage = { ...coverageCounts(draft.coverage), reading: draft.docs.filter((d) => d.status === "pending" || d.status === "processing").length };
   const identity = (b.identity ?? {}) as Record<string, unknown>;
   const done = {
     basics: !!(b.about?.trim() && b.mission?.trim() && String(identity.agent_name ?? "").trim()),
     products: counts.products > 0,
     delivery: counts.zones > 0,
-    protocols: counts.answers >= MIN_PROTOCOL_ANSWERS || counts.documents > 0,
+    protocols: coverage.covered + coverage.partial >= MIN_PROTOCOL_ANSWERS || counts.documents > 0,
     handoff: counts.contacts > 0,
   };
-  return { done, counts, completedAt: b.onboarding_completed_at, canFinish: done.basics && done.products && done.delivery && done.handoff };
+  return { done, counts, coverage, completedAt: b.onboarding_completed_at, canFinish: done.basics && done.products && done.delivery && done.handoff };
 }
 
 /** First step that isn't done yet, or Review when everything required is. */

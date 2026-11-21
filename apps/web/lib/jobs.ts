@@ -33,3 +33,21 @@ export async function enqueueExtractDocument(job: BusinessJob & { documentId: st
 export async function enqueueAgentTurn(job: BusinessJob & { conversationId: string; messageId: string }) {
   return (await boss()).send(QUEUES.agentTurn.name, job, { singletonKey: job.messageId, startAfter: 3 });
 }
+
+/**
+ * Rebuild the draft profile (document cards, FAQs, tone, coverage). Collapsed
+ * per business, with a short delay so several quick saves trigger one merge.
+ */
+export async function enqueueMergeProfile(job: BusinessJob) {
+  return (await boss()).send(QUEUES.mergeProfile.name, job, { singletonKey: job.businessId, startAfter: 2 });
+}
+
+/** Let the worker read the owner's latest interview answer (follow-up or save + next question). */
+export async function enqueueInterviewStep(job: BusinessJob & { sessionId: string; messageId: string }) {
+  return (await boss()).send(QUEUES.interviewStep.name, job, { singletonKey: job.messageId });
+}
+
+/** Embed the newly published profile's cards. */
+export async function enqueueEmbedCards(job: BusinessJob) {
+  return (await boss()).send(QUEUES.embedCards.name, job, { singletonKey: job.businessId, startAfter: 2 });
+}

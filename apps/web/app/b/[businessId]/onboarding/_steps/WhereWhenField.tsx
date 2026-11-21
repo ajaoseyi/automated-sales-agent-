@@ -3,6 +3,7 @@ import { useState, useTransition } from "react";
 import { DAY_LABEL, DAYS, friendlyHours, type WhereWhen } from "@/lib/where-when";
 import { previewWhereWhen } from "../actions";
 import { InfoTip } from "@/components/InfoTip";
+import { Pin } from "@/components/icons";
 
 const PERFECT_EXAMPLE =
   "Our shop is at Shop 14, Balogun Market, Lagos Island, and we have a pickup point at 22 Admiralty Way, Lekki Phase 1. We deliver anywhere in Lagos.\n" +
@@ -14,7 +15,7 @@ const EXAMPLE ="Shop 14, Balogun Market, Lagos Island. We also deliver from our 
  * One free-text box for locations and opening hours. The owner can check what
  * was understood before saving; saving runs the same extraction on the server.
  */
-export function WhereWhenField(props: { businessId: string; initialText: string; initial: WhereWhen; readOnly: boolean }) {
+export function WhereWhenField(props: { businessId: string; initialText: string; initial: WhereWhen; readOnly: boolean; agent: string }) {
   const [text, setText] = useState(props.initialText);
   const [shown, setShown] = useState<{ data: WhereWhen; forText: string; via?: "ai" | "rules" }>({ data: props.initial, forText: props.initialText });
   const [error, setError] = useState<string>();
@@ -33,9 +34,11 @@ export function WhereWhenField(props: { businessId: string; initialText: string;
   const { locations, hours } = shown.data;
   const empty = !locations.length && !Object.keys(hours).length;
 
+  const initial = props.agent.slice(0, 1).toUpperCase();
+
   return (
-    <div className="stack where-when">
-      <div>
+    <>
+      <div className="field">
         <div className="label-row">
           <label htmlFor="where_when">Where to find you and when you&apos;re open</label>
           <InfoTip label="See an example">
@@ -53,51 +56,50 @@ export function WhereWhenField(props: { businessId: string; initialText: string;
         <textarea
           id="where_when"
           name="where_when"
-          rows={4}
+          rows={3}
           maxLength={1500}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={EXAMPLE}
           aria-describedby="where_when-hint"
         />
-        <p id="where_when-hint" className="hint">
-          Write it the way you&apos;d tell a customer: addresses or areas, the days you open and the hours. Your agent will pull out the details.
-        </p>
+        <p id="where_when-hint" className="hint">Write it the way you&apos;d tell a customer. {props.agent} pulls out the details.</p>
       </div>
 
       {/* Lets the save reuse what the owner just checked instead of a second (slow) AI call. */}
       {!stale && shown.via && <input type="hidden" name="where_when_checked" value={JSON.stringify({ text: shown.forText, ...shown.data })} />}
 
       {!props.readOnly && (
-        <div className="row">
-          <button type="button" className="secondary" onClick={check} disabled={pending || !text.trim() || !stale}>
-            {pending ? "Reading…" : "Check what the agent understood"}
+        <div className="row" style={{ gap: 14 }}>
+          <button type="button" className="secondary small-button" onClick={check} disabled={pending || !text.trim() || !stale}>
+            {pending ? "Reading…" : `Check what ${props.agent} understood`}
           </button>
-          {error && <span className="error small" role="alert">{error}</span>}
+          {error ? <span className="error small" role="alert">{error}</span> : <span className="tiny muted">Takes up to 30 seconds</span>}
         </div>
       )}
 
-      <div className={`understood${stale ? " stale" : ""}`} aria-live="polite">
-        <p className="label">
-          {empty ? "Nothing understood yet" : "Your agent understood"}
-          {stale && !empty && <span className="muted small"> — out of date, check again or save to update</span>}
-          {!stale && shown.via === "rules" && <span className="muted small"> (read without AI — double-check it)</span>}
-        </p>
+      <div className={`sunk understood${stale ? " stale" : ""}`} aria-live="polite">
+        <div className="understood-head">
+          <span className="agent-mark xs" aria-hidden>{initial}</span>
+          <strong>{empty ? "Nothing understood yet" : `Here’s what ${props.agent} understood`}</strong>
+          {stale && !empty && <span className="tiny muted">Out of date: check again, or save to update</span>}
+          {!stale && shown.via === "rules" && <span className="tiny muted">Read without AI, so double-check it</span>}
+        </div>
         {!empty && (
-          <div className="grid-2">
+          <div className="grid-2" style={{ gap: 24 }}>
             <div>
-              <p className="muted small">Locations</p>
+              <p className="eyebrow" style={{ marginBottom: 4 }}>Locations</p>
               {locations.length ? (
-                <ul className="plain">{locations.map((l) => <li key={l}>{l}</li>)}</ul>
+                <ul className="read-list">{locations.map((l) => <li key={l}><Pin />{l}</li>)}</ul>
               ) : (
-                <p className="muted small">None found</p>
+                <p className="small muted">None found</p>
               )}
             </div>
             <div>
-              <p className="muted small">Opening hours</p>
+              <p className="eyebrow" style={{ marginBottom: 4 }}>Opening hours</p>
               <dl className="hours-read">
                 {DAYS.map((d) => (
-                  <div key={d}>
+                  <div key={d} className="read-row">
                     <dt>{DAY_LABEL[d]}</dt>
                     <dd className={hours[d] ? undefined : "muted"}>{hours[d] ? friendlyHours(hours[d]) : "Not stated"}</dd>
                   </div>
@@ -106,7 +108,8 @@ export function WhereWhenField(props: { businessId: string; initialText: string;
             </div>
           </div>
         )}
+        {!empty && <p className="hint">Wrong? Edit the text above and check again.</p>}
       </div>
-    </div>
+    </>
   );
 }

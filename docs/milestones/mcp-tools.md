@@ -54,6 +54,40 @@ To switch it on:
 - Live: the real loop with Nemotron 3.5 Super against a fake booking server answered "has a driver been assigned for CRL-RNT-1031?" from the tool result in about 4 s, and asked for the phone number when it wasn't given.
 - Browser: connect, refuse bad URL and wrong token, turn a tool on (overview shows 1 live lookup), server changes the tool (drops to 0 until "Approve change"), remove.
 
+## Payments: the business's own checkout only (done)
+
+**The app never takes or handles money.** There is no payment page, no gateway account and no bank details in chat. The most the agent does is send a link to the business's own checkout with the order already filled in, and confirm a payment when the business's system says it went through.
+
+### What a business owner does
+On **Connected systems**, after turning a read-only tool on, choose what it's **Used for**:
+- **Checkout link**: a tool that returns a link to the business's own checkout (their site, their Paystack/Flutterwave/Shopify) with the items, options and delivery area pre-selected. Building a link doesn't change anything on their side, so the tool can (and must) be marked `readOnlyHint: true`.
+- **Payment check**: a tool that says whether a payment went through, e.g. by the reference on the receipt.
+- **Looking things up**: everything else (the default).
+
+### How the agent sells
+1. The customer confirms items (with the size/colour they chose) and the delivery area.
+2. The agent calls the built-in **`ready_to_pay`**. It prices the order from the catalog (same maths as `quote_order`), checks the owner's approval threshold and records what was agreed in `orders` (with the chosen option).
+   - Over the threshold: silent handoff to the owner, nothing recorded, no link.
+   - **No checkout tool**: silent handoff to a teammate, with the order in the alert ("Ready to pay: 1 × Ankara Wrap Dress, size M, delivery to Lagos Mainland — total ₦31,000"). The teammate takes the payment however the business does today.
+   - Otherwise the business's checkout tool is unlocked for this turn.
+3. The agent calls the checkout tool with the agreed details. The loop refuses that tool until `ready_to_pay` has run, and the link it returns is sent to the customer **exactly** (forced into the reply like any built-in link) and saved on the order as `payment_link`.
+4. When the customer says they've paid: with a payment-check tool, the agent confirms only what the tool says; without one, it thanks them and hands over.
+
+### Safety rules
+- **Links come only from the business.** The guard blocks any link in a reply that didn't come from a tool this turn, the business's own facts, or an earlier agent message in the chat. A link a customer pasted is never allowed, and a changed link (e.g. a different size in the query string) counts as made up.
+- The prompt forbids sharing bank or account details, asking for card details or PINs, and confirming a payment without the business's system.
+- `/pay/<orderId>`, `app.resolve_order` and the `PAYMENT_*` settings were removed (migration `0014_business_checkout`).
+
+| Piece | Where |
+|---|---|
+| `mcp_tools.purpose` (`lookup` / `checkout` / `payment_status`) | [packages/db/migrations/0014_business_checkout.sql](../../packages/db/migrations/0014_business_checkout.sql) |
+| `ready_to_pay`, chosen options on order lines | [apps/worker/src/agent/sales.ts](../../apps/worker/src/agent/sales.ts) |
+| Checkout gate and link forwarding | [apps/worker/src/agent/tools.ts](../../apps/worker/src/agent/tools.ts), wired in [agent-turn.ts](../../apps/worker/src/handlers/agent-turn.ts) |
+| Link allow-list | [apps/worker/src/agent/guard.ts](../../apps/worker/src/agent/guard.ts) |
+| "Used for" choice | [apps/web/app/b/[businessId]/connections](../../apps/web/app/b/%5BbusinessId%5D/connections/page.tsx) |
+
+Carlot's built-in `booking_link` tool (a URL template to Carlot's own booking page, where Paystack takes the money) already follows this rule and is unchanged. Moving it to a `checkout_link` tool on the Carlot MCP server would let it use the same gate.
+
 ## Phase 2: hardening (next)
 - **DNS rebinding.** The URL check resolves the host before connecting, but the HTTP request resolves again. Pin the resolved address with a custom `fetch` dispatcher.
 - **Per-business budgets.** A daily cap on tool calls and a per-conversation cap, recorded next to `llm_daily_usage`.
@@ -67,7 +101,7 @@ Write tools (book, cancel, change, refund) need more than a flag:
 1. **Confirm first.** The agent states exactly what it will do (car, time, price) and needs an explicit "yes" from the customer in the next message. The tool call is built from the confirmed summary, not from free text.
 2. **Owner limits apply.** Anything above the approval threshold or outside protocol goes to a human (`business_limits` via decision tools), never straight to the server.
 3. **Idempotency.** Every write carries an idempotency key derived from the conversation and confirmation, so a retried job can't book twice.
-4. **No payment in chat.** Actions that need payment return a payment link from the business's own system; the agent never collects card or bank details.
+4. **No payment in chat.** Actions that need payment return a payment link from the business's own system (see "Payments" above); the agent never collects card or bank details.
 5. **Separate approval** for write tools in the UI, with a clear warning, and audit of every call.
 
 ### Carlot backend work for actions

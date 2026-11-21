@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { sql, type Tx } from "@sa/db";
 import { blobStore } from "@/lib/files";
+import { enqueueExtractDocument, enqueueMergeProfile } from "@/lib/jobs";
 import { getProgress, nextStep, type StepKey } from "@/lib/onboarding";
 import { parseNairaToKobo } from "@/lib/money";
 import { extractWhereWhen, type Extracted } from "@/lib/where-when-ai";
@@ -21,7 +22,14 @@ class UserError extends Error {}
  * one transaction, then go to the next step. redirect() must stay outside the
  * try/catch because it works by throwing.
  */
-async function saveStep(businessId: string, step: StepKey, fn: (trx: Tx) => Promise<void>, goTo?: string): Promise<ActionState> {
+async function saveStep(
+  businessId: string,
+  step: StepKey,
+  fn: (trx: Tx) => Promise<void>,
+  goTo?: string | (() => string | undefined),
+  /** Runs after the transaction commits (e.g. queue a background job). Failures are logged, not shown. */
+  after?: () => Promise<unknown>,
+): Promise<ActionState> {
   try {
     await requireEditor(businessId);
     await tenant(businessId, fn);
@@ -31,8 +39,10 @@ async function saveStep(businessId: string, step: StepKey, fn: (trx: Tx) => Prom
     console.error(`[onboarding:${step}] save failed:`, e instanceof Error ? e.message : e);
     return { error: "Couldn't save. Please try again." };
   }
+  if (after) await after().catch((e) => console.error(`[onboarding:${step}] after-save hook failed:`, e instanceof Error ? e.message : e));
   revalidatePath(`/b/${businessId}`, "layout");
-  redirect(goTo ?? `/b/${businessId}/onboarding/${nextStep(step)}`);
+  const target = typeof goTo === "function" ? goTo() : goTo;
+  redirect(target ?? `/b/${businessId}/onboarding/${nextStep(step)}`);
 }
 
 const text = (max: number, label: string) => z.string().trim().max(max, `${label} is too long (max ${max} characters).`);
@@ -159,7 +169,13 @@ function parseRows<T extends z.ZodType>(fd: FormData, schema: T): z.infer<T> {
 }
 
 export async function saveProducts(businessId: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
+  // New products have no photos yet, and photos can only be attached to saved
+  // products. So when this save added any, come back to this step's photos
+  // panel instead of moving on; plain edits continue to Delivery as before.
+  let added = 0;
+  const goTo = () => (added > 0 ? `/b/${businessId}/onboarding/products?photos=${added}` : undefined);
   return saveStep(businessId, "products", async (trx) => {
+    added = 0;
     const rows = parseRows(fd, Rows(ProductRow, 1000)).filter((r) => r.name || r.price);
     const clean = rows.map((r, i) => {
       if (!r.name) throw new UserError(`Row ${i + 1}: product name is missing.`);
@@ -178,10 +194,13 @@ export async function saveProducts(businessId: string, _prev: ActionState, fd: F
     for (const r of clean) {
       const values = { name: r.name, variant: r.variant, price_kobo: r.price_kobo, in_stock: r.in_stock, description: r.description };
       if (r.id && keep.has(r.id)) await trx.updateTable("products").set({ ...values, updated_at: sql`now()` }).where("id", "=", r.id).execute();
-      else await trx.insertInto("products").values({ ...values, business_id: businessId }).execute();
+      else {
+        await trx.insertInto("products").values({ ...values, business_id: businessId }).execute();
+        added++;
+      }
     }
     await Promise.all(orphanBlobs.map((k) => blobStore().delete(k).catch(() => {})));
-  });
+  }, goTo);
 }
 
 export async function deleteProductImage(businessId: string, imageId: string): Promise<ActionState> {
@@ -262,11 +281,11 @@ export async function saveProtocols(businessId: string, _prev: ActionState, fd: 
           status: "draft",
         })
         .onConflict((oc) =>
-          oc.columns(["profile_version_id", "situation_key"]).where("source", "=", "form").doUpdateSet({ owner_words: a.text, rule_summary: a.text, updated_at: sql`now()` }),
+          oc.columns(["profile_version_id", "situation_key"]).where("source", "=", "form").doUpdateSet({ owner_words: a.text, rule_summary: a.text, status: "draft", updated_at: sql`now()` }),
         )
         .execute();
     }
-  });
+  }, undefined, () => enqueueMergeProfile({ businessId }));
 }
 
 export async function deleteDocument(businessId: string, documentId: string): Promise<ActionState> {
@@ -278,10 +297,37 @@ export async function deleteDocument(businessId: string, documentId: string): Pr
     );
     if (!doc) return { error: "That document no longer exists." };
     await blobStore().delete(doc.storage_path);
+    // Its rules come out of the draft profile on the next merge.
+    await enqueueMergeProfile({ businessId }).catch((e) => console.error("[onboarding:documents] merge enqueue failed:", e.message));
   } catch (e) {
     if (e instanceof NotAllowedError) return { error: e.message };
     console.error("[onboarding:documents] delete failed:", e instanceof Error ? e.message : e);
     return { error: "Couldn't delete the document." };
+  }
+  revalidatePath(`/b/${businessId}`, "layout");
+  return {};
+}
+
+/** Read a document again (after a failure, or once AI reading has been switched on). */
+export async function retryDocument(businessId: string, documentId: string): Promise<ActionState> {
+  try {
+    await requireEditor(businessId);
+    if (!/^[0-9a-f-]{36}$/i.test(documentId)) return { error: "Unknown document." };
+    const doc = await tenant(businessId, (trx) =>
+      trx
+        .updateTable("documents")
+        .set({ extraction_status: "pending", extraction_error: null })
+        .where("id", "=", documentId)
+        .where("extraction_status", "in", ["failed", "pending"])
+        .returning("id")
+        .executeTakeFirst(),
+    );
+    if (!doc) return { error: "This document is already being read or has been read." };
+    await enqueueExtractDocument({ businessId, documentId });
+  } catch (e) {
+    if (e instanceof NotAllowedError) return { error: e.message };
+    console.error("[onboarding:documents] retry failed:", e instanceof Error ? e.message : e);
+    return { error: "Couldn't retry. Please try again." };
   }
   revalidatePath(`/b/${businessId}`, "layout");
   return {};

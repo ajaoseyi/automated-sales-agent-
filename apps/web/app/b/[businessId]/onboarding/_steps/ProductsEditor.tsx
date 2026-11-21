@@ -1,21 +1,22 @@
 "use client";
 import { useRef, useState } from "react";
 import { EditableTable, type Column } from "@/components/EditableTable";
+import { FileText } from "@/components/icons";
 import { importProductsCsv, PRODUCTS_CSV_TEMPLATE, type CsvImport, type ProductDraft } from "@/lib/csv";
 
 export type ProductRow = ProductDraft & { id?: string };
 
 const COLUMNS: Column<ProductRow>[] = [
-  { key: "name", label: "Product", placeholder: "e.g. Ankara Wrap Dress", width: "24%", required: true },
-  { key: "variant", label: "Variant / sizes", placeholder: "S / M / L", width: "16%" },
-  { key: "price", label: "Price", type: "money", placeholder: "28500", width: "14%", required: true },
-  { key: "in_stock", label: "In stock", type: "checkbox", width: "8%" },
+  { key: "name", label: "Product", placeholder: "e.g. Ankara Wrap Dress", width: "24%", required: true, strong: true },
+  { key: "variant", label: "Variants / sizes", placeholder: "S / M / L", width: "16%" },
+  { key: "price", label: "Price", type: "money", placeholder: "28500", width: "15%", required: true },
+  { key: "in_stock", label: "In stock", type: "checkbox", width: "9%" },
   { key: "description", label: "Description", type: "textarea", placeholder: "What the customer should know" },
 ];
 
 const blank = (): ProductRow => ({ name: "", variant: "", price: "", in_stock: true, description: "" });
 
-export function ProductsEditor({ initial, readOnly }: { initial: ProductRow[]; readOnly: boolean }) {
+export function ProductsEditor({ initial, readOnly, agent }: { initial: ProductRow[]; readOnly: boolean; agent: string }) {
   const [rows, setRows] = useState<ProductRow[]>(initial.length ? initial : readOnly ? [] : [blank()]);
   const [preview, setPreview] = useState<(CsvImport & { file: string }) | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -39,24 +40,27 @@ export function ProductsEditor({ initial, readOnly }: { initial: ProductRow[]; r
 
   const templateHref = "data:text/csv;charset=utf-8," + encodeURIComponent(PRODUCTS_CSV_TEMPLATE);
 
+  const count = rows.filter((r) => r.name.trim()).length;
+
   return (
-    <div className="stack">
+    <>
       {!readOnly && (
-        <div className="import-box">
+        <section className="card inline import-box">
           <div>
-            <strong>Have a price list?</strong>
-            <p className="muted small">
-              Import a CSV with columns for name and price (variant, in stock and description are optional). In Excel or Google Sheets, use “Save as / Download → CSV”.
-            </p>
+            <span className="icon-tile" aria-hidden><FileText /></span>
+            <div className="stack-sm" style={{ gap: 2 }}>
+              <strong>Have a price list already?</strong>
+              <p>Import a CSV with name and price. Variant, stock and description are optional. In Excel or Google Sheets, use “Download → CSV”.</p>
+            </div>
           </div>
           <div className="row">
-            <label className="button secondary file-button">
+            <a href={templateHref} download="products-template.csv" className="small" style={{ fontWeight: 600 }}>Download template</a>
+            <label className="button secondary small-button file-button">
               Import CSV
               <input ref={fileRef} type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => onFile(e.target.files?.[0])} />
             </label>
-            <a href={templateHref} download="products-template.csv" className="small">Download template</a>
           </div>
-        </div>
+        </section>
       )}
 
       {preview && (
@@ -81,7 +85,7 @@ export function ProductsEditor({ initial, readOnly }: { initial: ProductRow[]; r
               {preview.rows.length > 0 && (
                 <ul className="small preview-list">
                   {preview.rows.slice(0, 5).map((r, i) => (
-                    <li key={i}>{r.name}{r.variant ? ` (${r.variant})` : ""} — ₦{r.price}{r.in_stock ? "" : " · out of stock"}</li>
+                    <li key={i}>{r.name}{r.variant ? ` (${r.variant})` : ""} · <span className="mono">₦{r.price}</span>{r.in_stock ? "" : " · out of stock"}</li>
                   ))}
                   {preview.rows.length > 5 && <li className="muted">…and {preview.rows.length - 5} more</li>}
                 </ul>
@@ -89,17 +93,23 @@ export function ProductsEditor({ initial, readOnly }: { initial: ProductRow[]; r
             </>
           )}
           <div className="row">
-            {preview.rows.length > 0 && <button type="button" onClick={() => apply("append")}>Add to list</button>}
+            {preview.rows.length > 0 && <button type="button" className="small-button" onClick={() => apply("append")}>Add to list</button>}
             {preview.rows.length > 0 && rows.some((r) => r.name) && (
-              <button type="button" className="secondary" onClick={() => apply("replace")}>Replace list</button>
+              <button type="button" className="secondary small-button" onClick={() => apply("replace")}>Replace list</button>
             )}
-            <button type="button" className="secondary" onClick={() => setPreview(null)}>Cancel</button>
+            <button type="button" className="text small-button" onClick={() => setPreview(null)}>Cancel</button>
           </div>
-          <p className="muted small">Imported rows aren&apos;t saved until you press “Save &amp; continue”.</p>
+          <p className="hint">Imported rows aren&apos;t saved until you press “Save &amp; continue”.</p>
         </div>
       )}
 
-      <EditableTable columns={COLUMNS} rows={rows} onChange={setRows} newRow={blank} addLabel="Add product" emptyText="No products yet." readOnly={readOnly} />
-    </div>
+      <section className="card">
+        <div className="card-head">
+          <div><h2>Your products</h2><p>{agent} only quotes prices from this list, never guesses.</p></div>
+          <span className="chip chip-info">{count} product{count === 1 ? "" : "s"}</span>
+        </div>
+        <EditableTable columns={COLUMNS} rows={rows} onChange={setRows} newRow={blank} addLabel="Add product" emptyText="No products yet." readOnly={readOnly} />
+      </section>
+    </>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { Close } from "./icons";
 
 interface Alert {
   conversationId: string;
@@ -119,7 +120,7 @@ export function HandoffAlerts() {
           <span>Get an alert in this browser when a customer chat needs you.</span>
           <span className="row">
             <button type="button" className="small-button" onClick={ask}>Allow alerts</button>
-            <button type="button" className="secondary small-button" onClick={() => { store.set(DISMISS_KEY, "1"); setPromptHidden(true); }}>Not now</button>
+            <button type="button" className="text small-button" onClick={() => { store.set(DISMISS_KEY, "1"); setPromptHidden(true); }}>Not now</button>
           </span>
         </div>
       )}
@@ -127,11 +128,12 @@ export function HandoffAlerts() {
         <div className="alert-stack" role="alert">
           {banners.map((a) => (
             <div key={a.conversationId} className="alert-banner">
+              <span className="alert-icon" aria-hidden>!</span>
               <div>
                 <strong>{a.test ? "[Test] " : ""}{a.businessName}: a customer needs you</strong>
-                <div className="small">{a.customer} — {a.reason}.{a.lastMessage ? ` “${a.lastMessage}”` : ""} Reply from the business WhatsApp.</div>
+                <div className="muted">{a.customer} — {a.reason}.{a.lastMessage ? ` “${a.lastMessage}”` : ""} Reply from the business WhatsApp.</div>
               </div>
-              <button type="button" className="icon-button" aria-label="Dismiss" onClick={() => setBanners((b) => b.filter((x) => x.conversationId !== a.conversationId))}>✕</button>
+              <button type="button" className="icon-button" aria-label="Dismiss" onClick={() => setBanners((b) => b.filter((x) => x.conversationId !== a.conversationId))}><Close /></button>
             </div>
           ))}
         </div>

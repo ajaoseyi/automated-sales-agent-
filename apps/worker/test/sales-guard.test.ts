@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { describeQuote, findProduct, newSalesState, priceOrder, salesTools, searchCatalog, type CatalogProduct, type Limits, type Zone } from "../src/agent/sales";
-import { customerAmounts, guardReply, nairaAmounts } from "../src/agent/guard";
+import { describeQuote, findProduct, newSalesState, priceOrder, salesTools, searchCatalog, type CatalogProduct, type Limits, type Quote, type Zone } from "../src/agent/sales";
+import { customerAmounts, guardReply, nairaAmounts, urlsIn } from "../src/agent/guard";
 
 const N = (naira: number) => naira * 100;
 const products: CatalogProduct[] = [
@@ -40,11 +40,11 @@ describe("pricing", () => {
 });
 
 describe("sales tools", () => {
-  const make = (lim = limits) => {
+  const make = (lim = limits, checkoutTools = ["shop__checkout_link"]) => {
     const state = newSalesState();
-    const created: unknown[] = [];
+    const created: Quote[] = [];
     const tools = Object.fromEntries(
-      salesTools({ products, zones, limits: lim, state, createOrder: async (q) => (created.push(q), "order-1"), paymentLink: (id) => `https://pay.demo/pay/${id}` }).map((t) => [t.exposed, t]),
+      salesTools({ products, zones, limits: lim, state, recordOrder: async (q) => (created.push(q), "order-1"), checkoutTools }).map((t) => [t.exposed, t]),
     );
     return { state, tools, created };
   };
@@ -58,21 +58,41 @@ describe("sales tools", () => {
     expect(no.text).not.toMatch(/10/);
   });
 
-  it("create_order_and_payment_link creates the order with tool-computed totals and returns the link", async () => {
-    const { tools, state, created } = make();
-    const r = await tools.create_order_and_payment_link!.run({ items: [{ product: "Leather Tote Bag", quantity: 1 }], delivery_area: "Lagos Island" });
-    expect(r.link).toBe("https://pay.demo/pay/order-1");
-    expect(created).toHaveLength(1);
-    expect(state.order).toMatchObject({ id: "order-1", total_kobo: N(41_500) });
-    expect(state.amounts.has(N(41_500))).toBe(true);
+  it("there is no tool that makes our own payment link", () => {
+    const { tools } = make();
+    expect(Object.keys(tools)).not.toContain("create_order_and_payment_link");
+    for (const t of Object.values(tools)) expect(t.spec.description).not.toMatch(/pay\.demo|\/pay\//);
   });
 
-  it("orders over the approval threshold are handed to the owner, with no link", async () => {
+  it("ready_to_pay records the agreed order (with the chosen option) and unlocks the business's checkout tool", async () => {
     const { tools, state, created } = make();
-    const r = await tools.create_order_and_payment_link!.run({ items: [{ product: "Leather Tote Bag", quantity: 7 }], delivery_area: "Lagos Island" });
-    expect(r.link).toBeUndefined();
+    const r = await tools.ready_to_pay!.run({ items: [{ product: "Ankara Wrap Dress", quantity: 1, option: "size M" }], delivery_area: "Lagos Mainland" });
+    expect(r.ok).toBe(true);
+    expect(r.link).toBeUndefined(); // the link comes from the business's own system, never from us
+    expect(r.text).toContain("shop__checkout_link");
+    expect(r.text).toContain("Ankara Wrap Dress, size M");
+    expect(created[0]!.lines[0]!.option).toBe("size M");
+    expect(state.checkout).toEqual({ orderId: "order-1", total_kobo: N(31_000) });
+    expect(state.handoff).toBeNull();
+    expect(state.amounts.has(N(31_000))).toBe(true);
+  });
+
+  it("without a checkout tool, a teammate takes the payment (silent handoff with the order details)", async () => {
+    const { tools, state, created } = make(limits, []);
+    const r = await tools.ready_to_pay!.run({ items: [{ product: "Leather Tote Bag", quantity: 1, option: "Black" }], delivery_area: "Lagos Island" });
+    expect(r.ok).toBe(true);
+    expect(created).toHaveLength(1);
+    expect(state.checkout).toBeNull();
+    expect(state.handoff).toBe("Ready to pay: 1 × Leather Tote Bag, Black, delivery to Lagos Island — total ₦41,500");
+  });
+
+  it("orders over the approval threshold go to the owner: nothing recorded, checkout stays locked", async () => {
+    const { tools, state, created } = make();
+    const r = await tools.ready_to_pay!.run({ items: [{ product: "Leather Tote Bag", quantity: 7 }], delivery_area: "Lagos Island" });
+    expect(r.text).toContain("needs the owner's approval");
     expect(created).toHaveLength(0);
-    expect(state.handoff).toBe("order above approval threshold");
+    expect(state.checkout).toBeNull();
+    expect(state.handoff).toMatch(/^Order needs approval: 7 × Leather Tote Bag/);
   });
 });
 
@@ -97,5 +117,14 @@ describe("guard", () => {
     expect(guardReply("Sure! HANDOFF: angry", ctx).ok).toBe(false);
     expect(guardReply("I used quote_order to check", ctx).ok).toBe(false);
     expect(guardReply("Hello dear, how can I help today? 😊", ctx).ok).toBe(true);
+  });
+
+  it("only lets through links that came from the business", () => {
+    const withUrls = { ...ctx, allowedUrls: new Set(["https://adunni.ng/checkout?p=wrap-dress&size=M&qty=1", "https://instagram.com/adunnithreads"]) };
+    expect(guardReply("Pay here: https://adunni.ng/checkout?p=wrap-dress&size=M&qty=1.", withUrls).ok).toBe(true);
+    expect(guardReply("Follow us: https://instagram.com/adunnithreads/", withUrls).ok).toBe(true);
+    expect(guardReply("Pay here: https://paystack.com/pay/adunni-31000", withUrls).ok).toBe(false);
+    expect(guardReply("Pay here: https://adunni.ng/checkout?p=wrap-dress&size=L&qty=1", withUrls).ok).toBe(false); // altered
+    expect(urlsIn(["see https://a.example/x, and http://b.example/y."])).toEqual(["https://a.example/x", "http://b.example/y"]);
   });
 });

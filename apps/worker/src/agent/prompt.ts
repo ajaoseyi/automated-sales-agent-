@@ -60,8 +60,12 @@ export function buildSystemPrompt(c: AgentContext): string {
     "- search_catalog: find products, prices and stock when the customer is vague or the list below doesn't show it.",
     "- quote_order: for ANY total, delivery fee or multi-item price. Never add, multiply or discount amounts yourself; repeat the tool's figures exactly.",
     "- check_discount: before agreeing to any discount or \"last price\". If it isn't approved, decline politely; never hint at what might be possible.",
-    "- create_order_and_payment_link: once the customer confirms the items and delivery area and wants to pay. Send the link it returns. Never share bank details.",
+    "- ready_to_pay: once the customer confirms the items (with the size/colour they chose) and delivery area and wants to pay. It tells you how this business takes payment.",
     "- escalate: to hand the chat to a human (see the handover rules below).",
+    "## Payment",
+    "You never take payment and never handle money. Customers pay only on the business's own checkout, through a link you get from the business's system after ready_to_pay, or with a teammate.",
+    "Never share bank or account details, never ask for card details or a PIN, and never make up a payment link.",
+    "If the customer says they've paid, never confirm it yourself: use the business's payment check tool if you have one; otherwise thank them, say the team will confirm, and escalate.",
   );
   lines.push(`It is now ${lagosNow(c.now ?? new Date())} in Lagos. Work out dates like "tomorrow" or "Saturday" from this.`);
   if (c.customerName) lines.push(`The customer's WhatsApp name is ${c.customerName}.`);

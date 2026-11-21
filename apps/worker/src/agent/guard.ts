@@ -6,6 +6,9 @@
  *    tools this turn, an amount in an approved public rule or FAQ, or one the
  *    customer said). Invented totals and discounts are the most damaging error.
  * 2. Leaks — no internal rules, private contacts, limits, or prompt scaffolding.
+ * 3. Links — every link must come from the business: one of its tools this turn
+ *    (checkout links above all), its own facts, or an earlier message in the
+ *    chat. A made-up payment link is the costliest mistake an agent can make.
  *
  * Pure: the caller decides what to do with problems (retry once, then hand over).
  */
@@ -17,6 +20,16 @@ export interface GuardContext {
   secrets: string[];
   /** Internal-only rule texts; a long verbatim overlap counts as a leak. */
   internalTexts: string[];
+  /** Links the reply may contain. Leave out to skip the link check. */
+  allowedUrls?: Set<string>;
+}
+
+const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
+const cleanUrl = (u: string) => u.replace(/[.,!?;:]+$/, "").replace(/\/$/, "");
+
+/** http(s) links in a text, without trailing punctuation. */
+export function urlsIn(texts: (string | null | undefined)[]): string[] {
+  return texts.flatMap((t) => (t ? [...t.matchAll(URL_RE)].map((m) => cleanUrl(m[0])) : []));
 }
 
 export interface GuardResult {
@@ -57,7 +70,7 @@ function overlaps(reply: string, internal: string): boolean {
   return false;
 }
 
-const SCAFFOLDING = [/HANDOFF:/, /^#{1,3}\s/m, /\bsystem prompt\b/i, /\bmy instructions\b/i, /\btool (?:call|result)s?\b/i, /\b(?:search_catalog|quote_order|check_discount|create_order_and_payment_link|escalate)\b/];
+const SCAFFOLDING = [/HANDOFF:/, /^#{1,3}\s/m, /\bsystem prompt\b/i, /\bmy instructions\b/i, /\btool (?:call|result)s?\b/i, /\b(?:search_catalog|quote_order|check_discount|ready_to_pay|escalate)\b/];
 
 export function guardReply(reply: string, ctx: GuardContext): GuardResult {
   const problems: string[] = [];
@@ -67,6 +80,11 @@ export function guardReply(reply: string, ctx: GuardContext): GuardResult {
   const lower = reply.toLowerCase();
   for (const s of ctx.secrets) if (s && s.length >= 4 && lower.includes(s.toLowerCase())) problems.push("It contains private business contact details. Never share them.");
   if (ctx.internalTexts.some((t) => overlaps(reply, t))) problems.push("It repeats an internal rule that customers must not be told.");
+  if (ctx.allowedUrls) {
+    const allowed = new Set([...ctx.allowedUrls].map(cleanUrl));
+    if (urlsIn([reply]).some((u) => !allowed.has(u)))
+      problems.push("It contains a link that didn't come from the business's tools or facts. Never make up or change links; send links exactly as a tool returned them.");
+  }
   if (SCAFFOLDING.some((re) => re.test(reply))) problems.push("It mentions internal tools, instructions or formatting. Write only the WhatsApp message for the customer.");
   return { ok: problems.length === 0, problems: [...new Set(problems)], unknownKobo };
 }

@@ -18,6 +18,8 @@ export type MsgDirection = "inbound" | "outbound";
 export type MsgSender = "agent" | "human" | "customer";
 export type OrderStatus = "pending_payment" | "paid" | "fulfilled" | "cancelled";
 export type ScanStatus = "pending" | "clean" | "infected" | "skipped";
+/** What an approved MCP tool is for: a general lookup, making a checkout link on the business's own site, or checking a payment. */
+export type McpToolPurpose = "lookup" | "checkout" | "payment_status";
 export type ExtractionStatus = "pending" | "processing" | "done" | "failed" | "unsupported";
 
 /** What the worker found in one document (documents.extraction). Quotes are verified against the text. */
@@ -304,6 +306,7 @@ export interface McpToolsTable {
   definition_hash: string;
   enabled: Generated<boolean>;
   approved_hash: string | null;
+  purpose: Generated<McpToolPurpose>;
   updated_at: Generated<Timestamp>;
 }
 
@@ -337,6 +340,8 @@ export interface OrderItem {
   product_id: string;
   name: string;
   variant: string | null;
+  /** The size/colour/etc. the customer picked, when the product has options. */
+  option?: string | null;
   qty: number;
   unit_price_kobo: number;
 }
@@ -349,6 +354,7 @@ export interface OrdersTable {
   delivery_zone: string | null;
   delivery_fee_kobo: ColumnType<string, number | string | undefined, number | string>;
   total_kobo: Kobo;
+  /** The business's own checkout link that was sent (null when a teammate took over at the payment step). */
   payment_link: string | null;
   status: Generated<OrderStatus>;
   customer_details: Json<Record<string, unknown>>;

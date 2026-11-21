@@ -48,7 +48,7 @@ describe("runToolLoop", () => {
   it("answers directly when the model calls no tool", async () => {
     const { d, counts } = deps([{ content: "Hi there", toolCalls: [] }]);
     const out = await runToolLoop(d, base, agentTools);
-    expect(out).toEqual({ text: "Hi there", calls: [], links: [], images: [] });
+    expect(out).toEqual({ text: "Hi there", calls: [], links: [], images: [], seenUrls: new Set() });
     expect(counts().opened).toBe(0);
   });
 
@@ -99,10 +99,69 @@ describe("runToolLoop", () => {
   });
 });
 
+describe("business checkout tools", () => {
+  const LINK = "https://adunni.ng/checkout?p=wrap-dress&size=M&qty=1&area=lagos-mainland";
+  const checkout = {
+    exposed: "shop__checkout_link",
+    toolName: "checkout_link",
+    connectionId: "c1",
+    purpose: "checkout" as const,
+    spec: { name: "shop__checkout_link", description: "Make a checkout link", parameters: { type: "object", properties: {} } },
+  };
+  const withCheckout = (cleared: () => boolean): AgentTools => ({
+    ...agentTools,
+    tools: [...agentTools.tools, checkout],
+    gate: (t) => (t.purpose === "checkout" && !cleared() ? "call ready_to_pay first" : null),
+  });
+
+  it("refuses the checkout tool until the order is cleared, without calling the business's server", async () => {
+    const { d, seen, calls } = deps([
+      { content: "", toolCalls: [{ id: "k", name: "shop__checkout_link", arguments: "{}" }] },
+      { content: "One moment", toolCalls: [] },
+    ]);
+    const out = await runToolLoop(d, base, withCheckout(() => false));
+    expect(calls).toHaveLength(0);
+    expect(out.links).toEqual([]);
+    expect(out.calls[0]).toMatchObject({ toolName: "checkout_link", ok: false });
+    expect((seen[1]!.messages.at(-1) as { content: string }).content).toMatch(/ready_to_pay first/);
+  });
+
+  it("once cleared, the business's checkout link is passed on exactly", async () => {
+    const { d, calls } = deps(
+      [{ content: "", toolCalls: [{ id: "k", name: "shop__checkout_link", arguments: '{"item":"wrap-dress","size":"M"}' }] }, { content: "Here you go", toolCalls: [] }],
+      { ok: true, text: `{"url":"${LINK}","expires_in":"24h"}` },
+    );
+    const out = await runToolLoop(d, base, withCheckout(() => true));
+    expect(calls).toEqual([{ name: "checkout_link", args: { item: "wrap-dress", size: "M" } }]);
+    expect(out.links).toEqual([LINK]);
+    expect(out.seenUrls.has(LINK)).toBe(true);
+  });
+
+  it("links from plain lookups are allowed but not forced into the reply", async () => {
+    const { d } = deps(
+      [{ content: "", toolCalls: [{ id: "x", name: "carlot_bookings__find_booking", arguments: "{}" }] }, { content: "ok", toolCalls: [] }],
+      { ok: true, text: "Track it at https://carlot.example/b/CRL-1" },
+    );
+    const out = await runToolLoop(d, base, withCheckout(() => true));
+    expect(out.links).toEqual([]);
+    expect([...out.seenUrls]).toEqual(["https://carlot.example/b/CRL-1"]);
+  });
+});
+
 describe("toolsPromptSection", () => {
   it("names the connected systems and says tools are read-only", () => {
     const s = toolsPromptSection("Carlot", [...agentTools.connections.values()]);
     expect(s).toContain("Carlot bookings");
     expect(s).toMatch(/only read/);
+  });
+
+  it("explains checkout and payment-check tools when the owner has marked them", () => {
+    const tools = [
+      { ...agentTools.tools[0]!, exposed: "shop__checkout_link", purpose: "checkout" as const },
+      { ...agentTools.tools[0]!, exposed: "shop__payment_status", purpose: "payment_status" as const },
+    ];
+    const s = toolsPromptSection("Adunni Threads", [...agentTools.connections.values()], tools);
+    expect(s).toMatch(/shop__checkout_link makes the link to Adunni Threads's own checkout\. Only call it after ready_to_pay/);
+    expect(s).toMatch(/check with shop__payment_status first/);
   });
 });

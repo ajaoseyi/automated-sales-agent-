@@ -129,6 +129,22 @@ export async function setToolEnabled(businessId: string, toolId: string, enabled
   revalidatePath(`/b/${businessId}/connections`);
 }
 
+const Purpose = z.enum(["lookup", "checkout", "payment_status"]);
+
+/**
+ * What an approved tool is for. "checkout": it returns a link to the business's
+ * own checkout with the order pre-selected; the agent may only call it after
+ * ready_to_pay. "payment_status": it checks whether a payment went through.
+ * The app itself never takes money.
+ */
+export async function setToolPurpose(businessId: string, toolId: string, fd: FormData): Promise<void> {
+  await requireEditor(businessId);
+  Id.parse(toolId);
+  const purpose = Purpose.parse(fd.get("purpose"));
+  await tenant(businessId, (trx) => trx.updateTable("mcp_tools").set({ purpose, updated_at: sql`now()` }).where("id", "=", toolId).execute());
+  revalidatePath(`/b/${businessId}/connections`);
+}
+
 export async function setConnectionActive(businessId: string, connectionId: string, active: boolean): Promise<void> {
   await requireEditor(businessId);
   Id.parse(connectionId);

@@ -1,4 +1,5 @@
 "use client";
+import { Close } from "./icons";
 
 export interface Column<R> {
   key: keyof R & string;
@@ -7,6 +8,8 @@ export interface Column<R> {
   placeholder?: string;
   width?: string;
   required?: boolean;
+  /** Bold input text (the row's main name). */
+  strong?: boolean;
 }
 
 /**
@@ -28,17 +31,17 @@ export function EditableTable<R extends Record<string, unknown>>(props: {
   const remove = (i: number) => onChange(rows.filter((_, j) => j !== i));
 
   return (
-    <div className="stack">
+    <>
       <input type="hidden" name="rows" value={JSON.stringify(rows)} />
       {rows.length === 0 ? (
-        <p className="muted empty">{props.emptyText}</p>
+        <p className="empty">{props.emptyText}</p>
       ) : (
         <div className="table-scroll">
           <table className="table-edit">
             <thead>
               <tr>
-                {columns.map((c) => <th key={c.key} style={{ width: c.width }}>{c.label}</th>)}
-                {!readOnly && <th style={{ width: 44 }}><span className="sr-only">Remove</span></th>}
+                {columns.map((c) => <th key={c.key} style={{ width: c.width }} className={c.type === "checkbox" ? "center" : undefined}>{c.label}</th>)}
+                {!readOnly && <th style={{ width: 48 }}><span className="sr-only">Remove</span></th>}
               </tr>
             </thead>
             <tbody>
@@ -48,23 +51,23 @@ export function EditableTable<R extends Record<string, unknown>>(props: {
                     const id = `r${i}-${c.key}`;
                     const v = r[c.key];
                     return (
-                      <td key={c.key} data-label={c.label}>
+                      <td key={c.key} data-label={c.label} className={c.type === "checkbox" ? "cell-check" : undefined}>
                         <label htmlFor={id} className="sr-only">{c.label}, row {i + 1}</label>
                         {c.type === "checkbox" ? (
-                          <input id={id} type="checkbox" checked={!!v} onChange={(e) => set(i, c.key, e.target.checked)} />
+                          <input id={id} type="checkbox" className="toggle" checked={!!v} onChange={(e) => set(i, c.key, e.target.checked)} />
                         ) : c.type === "textarea" ? (
                           <textarea id={id} rows={1} value={String(v ?? "")} placeholder={c.placeholder} onChange={(e) => set(i, c.key, e.target.value)} />
                         ) : c.type === "money" ? (
                           <div className="money"><span aria-hidden>₦</span><input id={id} inputMode="decimal" value={String(v ?? "")} placeholder={c.placeholder} required={c.required} onChange={(e) => set(i, c.key, e.target.value)} /></div>
                         ) : (
-                          <input id={id} value={String(v ?? "")} placeholder={c.placeholder} required={c.required} onChange={(e) => set(i, c.key, e.target.value)} />
+                          <input id={id} className={c.strong ? "strong" : undefined} value={String(v ?? "")} placeholder={c.placeholder} required={c.required} onChange={(e) => set(i, c.key, e.target.value)} />
                         )}
                       </td>
                     );
                   })}
                   {!readOnly && (
                     <td className="cell-remove">
-                      <button type="button" className="icon-button" aria-label={`Remove row ${i + 1}`} onClick={() => remove(i)}>✕</button>
+                      <button type="button" className="icon-button" aria-label={`Remove row ${i + 1}`} onClick={() => remove(i)}><Close /></button>
                     </td>
                   )}
                 </tr>
@@ -74,10 +77,8 @@ export function EditableTable<R extends Record<string, unknown>>(props: {
         </div>
       )}
       {!readOnly && (
-        <div>
-          <button type="button" className="secondary" onClick={() => onChange([...rows, props.newRow()])}>+ {props.addLabel}</button>
-        </div>
+        <button type="button" className="add-row" onClick={() => onChange([...rows, props.newRow()])}>+ {props.addLabel}</button>
       )}
-    </div>
+    </>
   );
 }

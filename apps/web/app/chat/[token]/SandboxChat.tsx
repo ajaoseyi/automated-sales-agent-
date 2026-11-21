@@ -2,6 +2,7 @@
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useRef, useState, useTransition } from "react";
 import { resetSandbox, sendSandboxMessage } from "./actions";
+import { Send } from "@/components/icons";
 
 export interface SandboxMsg {
   id: string;
@@ -59,26 +60,32 @@ export function SandboxChat(props: { token: string; messages: SandboxMsg[]; stat
     });
 
   return (
-    <div className="stack">
-      <ol className="thread wa" aria-label="Chat" aria-live="polite">
-        {props.messages.length === 0 && <li className="bubble interviewer muted">{props.greeting || "Send a message to start — ask about a product, a price or delivery."}</li>}
+    <>
+      <ol className="thread" aria-label="Chat" aria-live="polite">
+        {props.messages.length === 0 && <li className="bubble interviewer">{props.greeting || "Send a message to start. Ask about a product, a price or delivery."}</li>}
         {props.messages.map((m) => (
           <li key={m.id} className={`bubble ${m.mine ? "owner" : "interviewer"}`}>
             <span className="sr-only">{m.mine ? "You: " : m.human ? "Teammate: " : "Assistant: "}</span>
-            {m.human && <span className="small muted">Teammate · </span>}
+            {m.human && <span className="bubble-meta">Teammate</span>}
             <Linkified text={m.text} />
           </li>
         ))}
+        {waiting && <li className="typing" role="status">Typing</li>}
       </ol>
-      {waiting && <p className="typing" role="status">Typing</p>}
       {paused && (
-        <p className="notice small" role="status">
-          <strong>Test note:</strong> the assistant has quietly handed this chat to your team and alerted them. A real customer sees nothing — a teammate just carries on from the business phone. Start a new chat to test again.
+        <p className="notice warn" role="status">
+          <span><strong>Test note:</strong> the assistant has quietly handed this chat to your team and alerted them. A real customer sees nothing; a teammate just carries on from the business phone.</span>
         </p>
       )}
       <div ref={endRef} />
+      {error && <p className="error" role="alert">{error}</p>}
+      <div style={{ padding: "0 16px 12px" }}>
+        <button type="button" className="text small-button" disabled={pending} onClick={() => start(async () => { await resetSandbox(props.token); router.refresh(); })}>
+          Start a new chat
+        </button>
+      </div>
       <form
-        className="row chat-input"
+        className="phone-input"
         onSubmit={(e) => {
           e.preventDefault();
           if (text.trim()) send();
@@ -86,14 +93,8 @@ export function SandboxChat(props: { token: string; messages: SandboxMsg[]; stat
       >
         <label htmlFor="msg" className="sr-only">Message</label>
         <input id="msg" autoComplete="off" maxLength={1000} placeholder={waiting ? "Waiting for a reply…" : "Type a message"} value={text} disabled={pending || waiting} onChange={(e) => setText(e.target.value)} />
-        <button type="submit" disabled={pending || waiting || !text.trim()}>Send</button>
+        <button type="submit" aria-label="Send" disabled={pending || waiting || !text.trim()}><Send /></button>
       </form>
-      {error && <p className="error small" role="alert">{error}</p>}
-      <div>
-        <button type="button" className="secondary small-button" disabled={pending} onClick={() => start(async () => { await resetSandbox(props.token); router.refresh(); })}>
-          Start a new chat
-        </button>
-      </div>
-    </div>
+    </>
   );
 }

@@ -11,13 +11,14 @@ export function privacyContact(): string | null {
 }
 
 const css = `
-  .legal { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.6; color: #1b1f1d; }
-  .legal h1 { font-size: 1.75rem; margin: 0 0 4px; }
-  .legal h2 { font-size: 1.15rem; margin: 28px 0 8px; }
+  body { background: #F6F3EC; }
+  .legal { max-width: 720px; margin: 0 auto; padding: 40px 16px 64px; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.6; color: #14152B; }
+  .legal h1 { font-size: 2.25rem; line-height: 1.1; letter-spacing: -0.03em; font-weight: 800; margin: 0 0 6px; }
+  .legal h2 { font-size: 1.25rem; letter-spacing: -0.01em; margin: 32px 0 8px; }
   .legal p, .legal li { margin: 0 0 10px; }
-  .legal .muted { color: #5f6b66; }
-  .legal a { color: #0f7b5f; }
-  @media (prefers-color-scheme: dark) { body { background: #111513; } .legal { color: #e7ece9; } .legal .muted { color: #9aa8a1; } .legal a { color: #3fbf96; } }
+  .legal .muted { color: #55576E; }
+  .legal a { color: #3340B0; }
+  @media (prefers-color-scheme: dark) { body { background: #11154A; } .legal { color: #F6F3EC; } .legal .muted { color: #B6B9DE; } .legal a { color: #8C95E0; } }
 `;
 
 export function LegalPage({ title, children }: { title: string; children: React.ReactNode }) {
