@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { parseWebhook, verifySignature } from "../src/index";
+import { parseStatuses, parseWebhook, verifySignature } from "../src/index";
 
 const body = {
   object: "whatsapp_business_account",
@@ -61,5 +61,37 @@ describe("verifySignature", () => {
     expect(verifySignature(raw + " ", sig, "s3cret")).toBe(false);
     expect(verifySignature(raw, null, "s3cret")).toBe(false);
     expect(verifySignature(raw, "sha256=abc", "s3cret")).toBe(false);
+  });
+});
+
+describe("parseStatuses", () => {
+  const statusBody = (statuses: unknown[]) => ({
+    object: "whatsapp_business_account",
+    entry: [{ changes: [{ field: "messages", value: { metadata: { phone_number_id: "1411288145408304" }, statuses } }] }],
+  });
+
+  it("reads sent / delivered / read ticks", () => {
+    const out = parseStatuses(statusBody([
+      { id: "wamid.X", status: "delivered", timestamp: "1763460000", recipient_id: "2348012345678" },
+      { id: "wamid.Y", status: "read", timestamp: "1763460001" },
+      { id: "wamid.Z", status: "deleted" },
+    ]));
+    expect(out).toEqual([
+      { phoneNumberId: "1411288145408304", messageId: "wamid.X", status: "delivered", error: null },
+      { phoneNumberId: "1411288145408304", messageId: "wamid.Y", status: "read", error: null },
+    ]);
+  });
+
+  it("explains failures in plain words when the code is known", () => {
+    const [known, unknown] = parseStatuses(statusBody([
+      { id: "wamid.F", status: "failed", errors: [{ code: 131047, title: "Re-engagement message" }] },
+      { id: "wamid.G", status: "failed", errors: [{ code: 1, title: "Odd", error_data: { details: "Something odd" } }] },
+    ]));
+    expect(known!.error).toMatch(/24 hours/);
+    expect(unknown!.error).toBe("Something odd");
+  });
+
+  it("ignores customer messages", () => {
+    expect(parseStatuses(body)).toEqual([]);
   });
 });

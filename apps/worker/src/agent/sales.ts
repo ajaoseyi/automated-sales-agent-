@@ -1,6 +1,7 @@
 import { formatNaira } from "@sa/db";
 import type { ToolSpec } from "@sa/llm";
 import type { BuiltinTool } from "./booking";
+import type { FactsPatch } from "./facts";
 
 /**
  * The agent's sales tools. All money is computed here, in kobo, from the
@@ -60,8 +61,10 @@ export interface SalesState {
    */
   checkout: { orderId: string; total_kobo: number } | null;
   handoff: string | null;
+  /** Case facts learned this turn (address, area, quote, notes); saved on the conversation afterwards. */
+  facts: FactsPatch;
 }
-export const newSalesState = (): SalesState => ({ amounts: new Set(), quotes: [], checkout: null, handoff: null });
+export const newSalesState = (): SalesState => ({ amounts: new Set(), quotes: [], checkout: null, handoff: null, facts: {} });
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const label = (p: { name: string; variant: string | null }) => (p.variant ? `${p.name} (${p.variant})` : p.name);
@@ -188,7 +191,7 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
     tool(
       {
         name: "search_catalog",
-        description: "Find products and their current prices/stock by name, type, colour, size or use.",
+        description: "Find products with their current prices/stock and details (features, what's included, options) by name, type, colour, size or use.",
         parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
       },
       (args) => {
@@ -217,6 +220,7 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
         if ("error" in q) return { ok: false, text: q.error };
         d.state.quotes.push(q);
         quoteAmounts(q).forEach((a) => d.state.amounts.add(a));
+        rememberQuote(d.state, q);
         return { ok: true, text: describeQuote(q) };
       },
     ),
@@ -257,12 +261,19 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
         const q = priceOrder(args as unknown as QuoteInput, d.products, d.zones, d.limits);
         if ("error" in q) return { ok: false, text: q.error };
         quoteAmounts(q).forEach((a) => d.state.amounts.add(a));
+        rememberQuote(d.state, q);
+        const name = str(args.customer_name);
+        const address = str(args.delivery_address);
+        if (name) d.state.facts.customer_name = name;
+        if (address) d.state.facts.delivery_address = address;
         const summary = orderSummary(q);
         if (d.limits.approval_threshold_kobo > 0 && q.total_kobo >= d.limits.approval_threshold_kobo) {
           d.state.handoff = `Order needs approval: ${summary}`;
           return { ok: true, text: `This order (${formatNaira(q.total_kobo)}) needs the owner's approval. Don't send any link. The chat now passes silently to the owner, who will confirm the order; nothing you write this turn is sent.` };
         }
-        const orderId = await d.recordOrder(q, { name: str(args.customer_name), address: str(args.delivery_address) });
+        const orderId = await d.recordOrder(q, { name, address });
+        // It's an order now, shown with its live status; the quote line would only repeat it.
+        d.state.facts.last_quote = null;
         if (!d.checkoutTools.length) {
           // No online checkout: a person shares how to pay and confirms it. Nothing about money is automated.
           d.state.handoff = `Ready to pay: ${summary}`;
@@ -276,6 +287,43 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
             `Now call ${d.checkoutTools.join(" or ")} with exactly these items, options, quantities and delivery area, so the business's checkout opens with them already selected. ` +
             "Send the customer the link it returns, character for character, with the total above. If it fails, call escalate.",
         };
+      },
+    ),
+    tool(
+      {
+        name: "save_customer_details",
+        description:
+          "Save details the customer told you that you'll need later in this chat: their delivery address, or a short note such as a preference or deadline (\"wants black\", \"needs it by Friday\"). " +
+          "Saved details stay visible to you even after the messages scroll out of view. Only save what the customer actually said.",
+        parameters: {
+          type: "object",
+          properties: {
+            delivery_address: { type: "string", description: "Full delivery address as the customer gave it" },
+            delivery_area: { type: "string", description: "Delivery area, if it matches one of the business's areas" },
+            note: { type: "string", description: "One short fact worth remembering, in a few words" },
+          },
+        },
+      },
+      (args) => {
+        const saved: string[] = [];
+        const address = str(args.delivery_address);
+        if (address) {
+          d.state.facts.delivery_address = address;
+          saved.push("address");
+        }
+        const area = str(args.delivery_area);
+        if (area) {
+          const zone = findZone(d.zones, area);
+          if ("error" in zone) return { ok: false, text: `${zone.error} Ask the customer which area they're in.` };
+          d.state.facts.delivery_area = zone.zone;
+          saved.push("area");
+        }
+        const note = str(args.note);
+        if (note) {
+          (d.state.facts.notes ??= []).push(note.slice(0, 160));
+          saved.push("note");
+        }
+        return saved.length ? { ok: true, text: `Saved (${saved.join(", ")}). Don't mention saving to the customer.` } : { ok: false, text: "Nothing to save." };
       },
     ),
     tool(
@@ -296,6 +344,12 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
 export function orderSummary(q: Quote): string {
   const items = q.lines.map((l) => `${l.qty} × ${lineLabel(l)}`).join(", ");
   return `${items}${q.zone ? `, delivery to ${q.zone.zone}` : ""} — total ${formatNaira(q.total_kobo)}`.slice(0, 400);
+}
+
+/** Keep the quote (and its delivery area) as case facts. */
+function rememberQuote(state: SalesState, q: Quote): void {
+  state.facts.last_quote = { summary: orderSummary(q), total_kobo: q.total_kobo };
+  if (q.zone) state.facts.delivery_area = q.zone.zone;
 }
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 300) : undefined);

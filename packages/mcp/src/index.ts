@@ -51,7 +51,8 @@ const CALL_TIMEOUT_MS = 15_000;
 export const allowLocalServers = () => process.env.MCP_ALLOW_LOCAL === "true";
 
 // ---------------------------------------------------------------- URL safety
-function privateIp(ip: string): boolean {
+/** Private, loopback, link-local or CGNAT address: never fetch these on behalf of a business. */
+export function privateIp(ip: string): boolean {
   if (isIP(ip) === 6) {
     const v = ip.toLowerCase();
     if (v.startsWith("::ffff:")) return privateIp(v.slice(7));

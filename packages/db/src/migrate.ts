@@ -39,8 +39,11 @@ async function installJobQueue(ownerUrl: string, log: (m: string) => void) {
   await boss.start();
   for (const q of Object.values(QUEUES)) {
     const existing = await boss.getQueue(q.name);
-    if (existing) await boss.updateQueue(q.name, q.options);
-    else await boss.createQueue(q.name, q.options);
+    if (existing) {
+      // A queue's policy is fixed at creation; only the other options can change.
+      const { policy: _policy, ...options } = q.options as typeof q.options & { policy?: unknown };
+      await boss.updateQueue(q.name, options);
+    } else await boss.createQueue(q.name, q.options);
   }
   await boss.stop({ graceful: false });
 

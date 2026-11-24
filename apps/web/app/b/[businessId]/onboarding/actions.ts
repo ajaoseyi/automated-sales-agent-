@@ -9,6 +9,7 @@ import { getProgress, nextStep, type StepKey } from "@/lib/onboarding";
 import { parseNairaToKobo } from "@/lib/money";
 import { extractWhereWhen, type Extracted } from "@/lib/where-when-ai";
 import { cleanWhereWhen } from "@/lib/where-when";
+import { importFromWebsite, SiteError, type SiteImport } from "@/lib/website-import";
 import { NotAllowedError, requireEditor, tenant } from "@/lib/session";
 
 export interface ActionState {
@@ -62,7 +63,24 @@ const Basics = z.object({
   greeting: text(300, "Greeting"),
   instagram: text(60, "Instagram"),
   cac_number: text(40, "CAC number"),
+  website: text(300, "Website"),
 });
+
+/**
+ * "Fill from website" on Basics: reads the site and returns field values for
+ * the browser to drop into the form. Nothing is saved until the owner saves.
+ */
+export async function previewWebsite(businessId: string, raw: string): Promise<{ error?: string; result?: SiteImport }> {
+  try {
+    await requireEditor(businessId);
+    if (raw.length > 300) return { error: "That address is too long." };
+    return { result: await importFromWebsite(raw) };
+  } catch (e) {
+    if (e instanceof NotAllowedError || e instanceof SiteError) return { error: e.message };
+    console.error("[onboarding:basics] website import failed:", e instanceof Error ? e.message : e);
+    return { error: "Couldn't read that website. Please try again." };
+  }
+}
 
 /**
  * "Check" button on the Where and when field: shows what was understood before
@@ -125,9 +143,10 @@ export async function saveBasics(businessId: string, _prev: ActionState, fd: For
       greeting: opt(fd.get("greeting")),
       instagram: opt(fd.get("instagram")),
       cac_number: opt(fd.get("cac_number")),
+      website: opt(fd.get("website")),
     });
     const current = await trx.selectFrom("businesses").select("identity").where("id", "=", businessId).executeTakeFirstOrThrow();
-    const identity = { ...((current.identity ?? {}) as Record<string, unknown>), agent_name: v.agent_name, greeting: v.greeting, instagram: v.instagram, cac_number: v.cac_number };
+    const identity = { ...((current.identity ?? {}) as Record<string, unknown>), agent_name: v.agent_name, greeting: v.greeting, instagram: v.instagram, cac_number: v.cac_number, website: v.website };
     await trx
       .updateTable("businesses")
       .set({
@@ -275,13 +294,21 @@ export async function saveProtocols(businessId: string, _prev: ActionState, fd: 
           situation_key: a.key,
           title: a.situation,
           owner_words: a.text,
-          rule_summary: a.text, // summarised by the extraction step later (M3/M4)
+          // The agent uses the owner's words until the merge job translates them into a rule.
+          rule_summary: a.text,
           source: "form",
           source_ref: "onboarding",
           status: "draft",
         })
         .onConflict((oc) =>
-          oc.columns(["profile_version_id", "situation_key"]).where("source", "=", "form").doUpdateSet({ owner_words: a.text, rule_summary: a.text, status: "draft", updated_at: sql`now()` }),
+          oc.columns(["profile_version_id", "situation_key"]).where("source", "=", "form").doUpdateSet({
+            // An unchanged answer keeps its translated rule; a reworded one is used as-is until retranslated.
+            rule_summary: sql`case when protocol_cards.owner_words = excluded.owner_words then protocol_cards.rule_summary else excluded.rule_summary end`,
+            rule_note: sql`case when protocol_cards.owner_words = excluded.owner_words then protocol_cards.rule_note else null end`,
+            owner_words: a.text,
+            status: "draft",
+            updated_at: sql`now()`,
+          }),
         )
         .execute();
     }
@@ -333,8 +360,56 @@ export async function retryDocument(businessId: string, documentId: string): Pro
   return {};
 }
 
+// ------------------------------------------------- rules, FAQs and tone (live on save)
+/** Small edits on the Protocols step that save straight away (no redirect). */
+async function editProfile(businessId: string, label: string, fn: (trx: Tx, versionId: string) => Promise<void>): Promise<ActionState> {
+  try {
+    await requireEditor(businessId);
+    await tenant(businessId, async (trx) => fn(trx, await draftVersion(trx, businessId)));
+  } catch (e) {
+    if (e instanceof NotAllowedError || e instanceof UserError) return { error: e.message };
+    if (e instanceof z.ZodError) return { error: e.issues[0]?.message ?? "That isn't valid." };
+    console.error(`[onboarding:${label}] failed:`, e instanceof Error ? e.message : e);
+    return { error: "Couldn't save. Please try again." };
+  }
+  revalidatePath(`/b/${businessId}`, "layout");
+  return {};
+}
+
+/** Stop the agent using a rule read from a document. It stays removed when the document is merged again. */
+export async function removeDocumentRule(businessId: string, cardId: string): Promise<ActionState> {
+  return editProfile(businessId, "remove-rule", async (trx, versionId) => {
+    if (!/^[0-9a-f-]{36}$/i.test(cardId)) throw new UserError("Unknown rule.");
+    const res = await trx
+      .updateTable("protocol_cards")
+      .set({ status: "rejected", updated_at: sql`now()` })
+      .where("id", "=", cardId)
+      .where("profile_version_id", "=", versionId)
+      .where("source", "=", "document")
+      .executeTakeFirst();
+    if (!Number(res.numUpdatedRows)) throw new UserError("That rule has changed. Reload the page.");
+  });
+}
+
+export async function deleteFaq(businessId: string, index: number): Promise<ActionState> {
+  return editProfile(businessId, "faq", async (trx, versionId) => {
+    const v = await trx.selectFrom("profile_versions").select("faqs").where("id", "=", versionId).executeTakeFirstOrThrow();
+    const faqs = Array.isArray(v.faqs) ? [...v.faqs] : [];
+    if (!Number.isInteger(index) || index < 0 || index >= faqs.length) throw new UserError("That FAQ no longer exists.");
+    faqs.splice(index, 1);
+    await trx.updateTable("profile_versions").set({ faqs: JSON.stringify(faqs) }).where("id", "=", versionId).execute();
+  });
+}
+
+export async function saveTone(businessId: string, tone: string): Promise<ActionState> {
+  return editProfile(businessId, "tone", async (trx, versionId) => {
+    const t = z.string().trim().max(600, "Keep it under 600 characters.").parse(tone);
+    await trx.updateTable("profile_versions").set({ tone_summary: t || null }).where("id", "=", versionId).execute();
+  });
+}
+
 // ---------------------------------------------------------------- 5. handoff
-const PHONE = /^\+?[0-9][0-9 ()-]{6,18}[0-9]$/;
+const PHONE =/^\+?[0-9][0-9 ()-]{6,18}[0-9]$/;
 const Contact = z
   .string()
   .trim()

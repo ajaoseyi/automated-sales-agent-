@@ -6,6 +6,7 @@ import { mergeProfileHandler } from "./merge-profile";
 import { interviewStepHandler } from "./interview-step";
 import { embedCardsHandler } from "./embed-cards";
 import { notifyHandoffHandler } from "./notify-handoff";
+import { summarizeConversationHandler } from "./summarize-conversation";
 
 /**
  * Queue name -> handler (optionally with pg-boss work options). Handlers are added per milestone:
@@ -18,9 +19,10 @@ export function buildHandlers(db: Db, boss: PgBoss): HandlerMap {
   return {
     [QUEUES.agentTurn.name]: agentTurnHandler(db, boss),
     [QUEUES.notifyHandoff.name]: notifyHandoffHandler(db),
+    [QUEUES.summarizeConversation.name]: summarizeConversationHandler(db, boss),
     // includeMetadata gives retryCount/retryLimit, so only the last attempt marks a document failed.
     [QUEUES.extractDocument.name]: { handler: extractDocumentHandler(db, boss), options: { includeMetadata: true, batchSize: 1 } },
-    [QUEUES.mergeProfile.name]: mergeProfileHandler(db),
+    [QUEUES.mergeProfile.name]: mergeProfileHandler(db, boss),
     [QUEUES.interviewStep.name]: { handler: interviewStepHandler(db, boss), options: { includeMetadata: true, batchSize: 1 } },
     [QUEUES.embedCards.name]: embedCardsHandler(db),
   };

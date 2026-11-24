@@ -11,6 +11,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  *   WHATSAPP_GRAPH_VERSION  Graph API version, e.g. v23.0.
  */
 
+export * from "./onboarding";
+
 const DEFAULT_GRAPH_VERSION = "v23.0";
 
 /** Check Meta's X-Hub-Signature-256 header ("sha256=<hex>") against the raw body. */
@@ -54,7 +56,7 @@ interface WebhookBody {
 
 const MEDIA_TYPES = ["image", "audio", "video", "document", "sticker"];
 
-/** Pull customer messages out of a webhook body. Delivery/read statuses are ignored. */
+/** Pull customer messages out of a webhook body (delivery ticks: parseStatuses). */
 export function parseWebhook(body: unknown): ParsedInbound[] {
   const b = body as WebhookBody;
   if (b?.object !== "whatsapp_business_account") return [];
@@ -115,6 +117,59 @@ export function parseEchoes(body: unknown): ParsedEcho[] {
         const type = String(m.type ?? "unknown");
         if (typeof m.to !== "string" || typeof m.id !== "string" || type === "revoke" || type === "edit") continue;
         out.push({ phoneNumberId, to: m.to, messageId: m.id, type, text: messageText(m, type), timestamp: new Date(Number(m.timestamp ?? 0) * 1000 || Date.now()) });
+      }
+    }
+  }
+  return out;
+}
+
+export interface ParsedStatus {
+  phoneNumberId: string;
+  /** Our outbound message's id (wamid...). */
+  messageId: string;
+  status: "sent" | "delivered" | "read" | "failed";
+  /** For failures: Meta's reason, translated where we know the code. */
+  error: string | null;
+}
+
+/** Meta error codes a teammate is likely to hit, in plain words. */
+const SEND_ERRORS: Record<number, string> = {
+  131047: "More than 24 hours since the customer's last message; WhatsApp only allows a template now",
+  131026: "The customer's WhatsApp can't receive this message (old app, or not on WhatsApp)",
+  131049: "WhatsApp held it back to protect the customer from too many business messages",
+  131050: "The customer has stopped marketing messages from this business",
+  131051: "WhatsApp doesn't support this message type",
+  131053: "The photo or file couldn't be sent",
+  130472: "The customer's number is part of a WhatsApp experiment and can't be messaged now",
+  131030: "This number isn't on the test number's allowed list",
+  131056: "Too many messages to this customer in a short time; wait a little",
+};
+
+/** Plain-words explanation of a Meta send error. */
+export function explainSendError(code: number | undefined, fallback: string): string {
+  return (code !== undefined && SEND_ERRORS[code]) || fallback;
+}
+
+/** Delivery ticks for messages we sent (webhook "statuses"). */
+export function parseStatuses(body: unknown): ParsedStatus[] {
+  const b = body as WebhookBody & { entry?: { changes?: { value?: { statuses?: Record<string, any>[] } }[] }[] };
+  if (b?.object !== "whatsapp_business_account") return [];
+  const out: ParsedStatus[] = [];
+  for (const entry of b.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      if (change.field !== "messages") continue;
+      const v = change.value as { metadata?: { phone_number_id?: string }; statuses?: Record<string, any>[] } | undefined;
+      const phoneNumberId = v?.metadata?.phone_number_id;
+      if (!phoneNumberId) continue;
+      for (const s of v?.statuses ?? []) {
+        if (typeof s.id !== "string" || !["sent", "delivered", "read", "failed"].includes(s.status)) continue;
+        const err = Array.isArray(s.errors) ? s.errors[0] : undefined;
+        out.push({
+          phoneNumberId,
+          messageId: s.id,
+          status: s.status,
+          error: s.status === "failed" ? explainSendError(typeof err?.code === "number" ? err.code : undefined, String(err?.error_data?.details ?? err?.title ?? err?.message ?? "Not delivered")) : null,
+        });
       }
     }
   }

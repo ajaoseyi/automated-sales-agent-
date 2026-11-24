@@ -5,7 +5,7 @@
  * and those names are replaced wherever they appear in message text.
  */
 
-const PATTERNS: [RegExp, string][] = [
+export const PATTERNS: [RegExp, string][] = [
   [/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[EMAIL]"],
   // Nigerian mobiles (+234 / 234 / 0 then 7/8/9 + 0/1) with optional spaces or dashes.
   [/(?:\+?234[\s-]?|\b0)[789][01]\d(?:[\s-]?\d){7}\b/g, "[PHONE]"],

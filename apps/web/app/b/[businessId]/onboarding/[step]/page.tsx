@@ -9,10 +9,12 @@ import { getProgress, isStep, MIN_PROTOCOL_ANSWERS, nextStep, prevStep, STEPS, T
 import { canEdit, requireMember, tenant } from "@/lib/session";
 import { finishOnboarding, saveBasics, saveHandoff, saveProducts, saveProtocols, saveZones } from "../actions";
 import { DocumentsPanel } from "../_steps/DocumentsPanel";
+import { FaqList, RefreshWhilePending, RemoveRule, ToneEditor } from "../_steps/ProfileControls";
+import { llmAvailable } from "@/lib/llm";
 import { ProductsEditor } from "../_steps/ProductsEditor";
-import { ProductPhotos } from "../_steps/ProductPhotos";
 import { ZonesEditor } from "../_steps/ZonesEditor";
 import { WhereWhenField } from "../_steps/WhereWhenField";
+import { WebsiteImport } from "../_steps/WebsiteImport";
 import { whereWhenToText, type Day } from "@/lib/where-when";
 
 export const dynamic = "force-dynamic";
@@ -66,6 +68,10 @@ export default async function OnboardingStep({
       body = (
         <StepForm action={saveBasics.bind(null, businessId)} {...formProps}>
           <section className="card">
+            <div className="card-head"><div><h2>Start from your website</h2><p>Optional. Have a website? {Agent} can fill in this page from it.</p></div></div>
+            <WebsiteImport businessId={businessId} agent={Agent} initial={id.website ?? ""} />
+          </section>
+          <section className="card">
             <div className="card-head"><div><h2>Business</h2><p>Customers see this when they ask about you.</p></div></div>
             <div className="grid-2">
               <Field id="name" label="Business name" required defaultValue={business.name} maxLength={120} />
@@ -115,16 +121,15 @@ export default async function OnboardingStep({
       body = (
         <StepForm action={saveProducts.bind(null, businessId)} {...formProps}>
           <ProductsEditor
+            // Remount when the saved set changes so new rows pick up their ids;
+            // a photo upload's refresh keeps the same key and unsaved edits.
+            key={rows.map((p) => p.id).join()}
             readOnly={readOnly}
             agent={Agent}
-            initial={rows.map((p) => ({ id: p.id, name: p.name, variant: p.variant ?? "", price: koboToNairaInput(p.price_kobo), in_stock: p.in_stock, description: p.description ?? "" }))}
-          />
-          <ProductPhotos
             businessId={businessId}
-            agent={Agent}
-            readOnly={readOnly}
             justAdded={photoStage ? added : 0}
-            products={rows.map((p) => ({ id: p.id, name: p.name, variant: p.variant, imageIds: images.filter((i) => i.product_id === p.id).map((i) => i.id) }))}
+            images={Object.fromEntries(rows.map((p) => [p.id, images.filter((i) => i.product_id === p.id).map((i) => i.id)]))}
+            initial={rows.map((p) => ({ id: p.id, name: p.name, variant: p.variant ?? "", price: koboToNairaInput(p.price_kobo), in_stock: p.in_stock, description: p.description ?? "" }))}
           />
         </StepForm>
       );
@@ -151,6 +156,8 @@ export default async function OnboardingStep({
 
     case "protocols": {
       const p = await tenant(businessId, (trx) => loadDraftProfile(trx));
+      // Without a model the worker leaves answers as written, so don't claim they're being read.
+      const aiOn = llmAvailable("CHAT");
       const cov = coverageCounts(p.coverage);
       const otherRules = p.docCards.filter((c) => !c.situation_key);
       const state = (key: string) => (p.answers.get(key) ? "answered" : p.docCards.some((c) => c.situation_key === key) ? "docs" : "open");
@@ -208,12 +215,13 @@ export default async function OnboardingStep({
                       <div className="situation-body">
                         {found.length > 0 && (
                           <div className="found">
-                            <p><strong>Found in your documents.</strong> {Agent} follows this alongside anything you write below. If it&apos;s wrong, delete that document or edit the rule on the Rules page.</p>
+                            <p><strong>Found in your documents.</strong> {Agent} follows this alongside anything you write below. If it&apos;s wrong, remove it or write the right answer below.</p>
                             <ul className="found-list">
-                              {found.map((c, i) => (
-                                <li key={i}>
+                              {found.map((c) => (
+                                <li key={c.id}>
                                   {c.rule_summary}
                                   {c.visibility === "internal" && <> <span className="chip">Internal · not told to customers</span></>}
+                                  {!readOnly && <RemoveRule businessId={businessId} cardId={c.id} />}
                                   {c.evidence && <span className="evidence">{c.evidence}</span>}
                                 </li>
                               ))}
@@ -221,7 +229,19 @@ export default async function OnboardingStep({
                           </div>
                         )}
                         <label htmlFor={`answer_${s.key}`} className="question">{s.scenario_question}</label>
-                        <textarea id={`answer_${s.key}`} name={`answer_${s.key}`} rows={3} maxLength={2000} defaultValue={p.answers.get(s.key) ?? ""} />
+                        <textarea id={`answer_${s.key}`} name={`answer_${s.key}`} rows={3} maxLength={2000} defaultValue={p.answers.get(s.key) ?? ""} aria-describedby={p.readings.has(s.key) ? `reading_${s.key}` : undefined} />
+                        {(() => {
+                          const r = p.readings.get(s.key);
+                          if (!r) return null;
+                          if (r.pending)
+                            return <p id={`reading_${s.key}`} className="reading pending">{aiOn ? `${Agent} is reading your answer…` : `${Agent} uses your answer exactly as you wrote it.`}</p>;
+                          return (
+                            <div id={`reading_${s.key}`} className="reading">
+                              <p><strong>{Agent} will:</strong> {r.rule}{r.internal && <> <span className="chip">Internal · not told to customers</span></>}</p>
+                              {r.note && <p className="reading-note"><strong>Not clear:</strong> {r.note} Add it to your answer and save.</p>}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </details>
                   );
@@ -233,31 +253,32 @@ export default async function OnboardingStep({
               </p>
             </section>
 
-            {(otherRules.length > 0 || p.faqs.length > 0 || p.tone) && (
-              <section className="card">
-                <div className="card-head"><div><h2>Also found in your documents</h2><p>You can edit or reject these on the Rules page.</p></div></div>
-                {p.tone && <p className="small"><strong>Tone of voice:</strong> {p.tone}</p>}
-                {otherRules.length > 0 && (
+            <section className="card">
+              <div className="card-head"><div><h2>Tone and extra rules</h2><p>{Agent} uses these as soon as they&apos;re saved.</p></div></div>
+              <ToneEditor businessId={businessId} agent={Agent} tone={p.tone ?? ""} readOnly={readOnly} />
+              {otherRules.length > 0 && (
+                <div className="stack-sm">
+                  <p className="eyebrow">Other rules from your documents</p>
                   <ul className="found-list small">
-                    {otherRules.map((c, i) => (
-                      <li key={i}>
+                    {otherRules.map((c) => (
+                      <li key={c.id}>
                         <strong>{c.title}:</strong> {c.rule_summary}
                         {c.visibility === "internal" && <> <span className="chip">Internal</span></>}
+                        {!readOnly && <RemoveRule businessId={businessId} cardId={c.id} />}
                         {c.evidence && <span className="evidence">{c.evidence}</span>}
                       </li>
                     ))}
                   </ul>
-                )}
-                {p.faqs.length > 0 && (
-                  <div className="stack-sm">
-                    <p className="eyebrow">FAQs</p>
-                    <ul className="found-list small">
-                      {p.faqs.map((f, i) => <li key={i}><strong>{f.q}</strong> {f.a}</li>)}
-                    </ul>
-                  </div>
-                )}
-              </section>
-            )}
+                </div>
+              )}
+              {p.faqs.length > 0 && (
+                <div className="stack-sm">
+                  <p className="eyebrow">FAQs from your documents</p>
+                  <FaqList businessId={businessId} faqs={p.faqs} readOnly={readOnly} />
+                </div>
+              )}
+            </section>
+            {aiOn && [...p.readings.values()].some((r) => r.pending) && <RefreshWhilePending />}
           </StepForm>
         </div>
       );

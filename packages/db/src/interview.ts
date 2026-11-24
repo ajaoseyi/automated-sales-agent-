@@ -79,7 +79,7 @@ export async function advanceInterview(trx: Tx, sessionId: string, opts: { skipp
   const skipped = opts.skippedKey ? [...new Set([...s.skipped, opts.skippedKey])] : s.skipped;
   if (!next) {
     await trx.updateTable("interview_sessions").set({ status: "completed", current_situation: null, queue: [], skipped, followups_used: 0, last_error: null, updated_at: sql`now()` }).where("id", "=", sessionId).execute();
-    await trx.insertInto("interview_messages").values({ business_id: s.business_id, session_id: sessionId, role: "interviewer", situation_key: null, text: "That's everything for now — thank you! Your answers are saved as draft rules. Review them, then publish so your agent starts using them." }).execute();
+    await trx.insertInto("interview_messages").values({ business_id: s.business_id, session_id: sessionId, role: "interviewer", situation_key: null, text: "That's everything for now — thank you! Your agent uses these answers straight away. You can change any of them in Setup, under Protocols." }).execute();
     return { done: true, next: null };
   }
   const sit = await trx.selectFrom("situations").select(["key", "situation", "scenario_question", "capture", "is_supporting"]).where("key", "=", next).executeTakeFirstOrThrow();

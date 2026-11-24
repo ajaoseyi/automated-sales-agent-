@@ -67,13 +67,13 @@ export function HandoffAlerts() {
 
     const show = (a: Alert) => {
       const title = `${a.test ? "[Test] " : ""}${a.businessName}: a customer needs you`;
-      const body = `${a.customer} — ${a.reason}.${a.lastMessage ? `\n“${a.lastMessage}”` : ""}\nReply from the business WhatsApp.`;
+      const body = `${a.customer} — ${a.reason}.${a.lastMessage ? `\n“${a.lastMessage}”` : ""}\nOpen the inbox to reply.`;
       if (supported() && Notification.permission === "granted") {
         try {
           const n = new Notification(title, { body, tag: `handoff-${a.conversationId}`, requireInteraction: true });
           n.onclick = () => {
             window.focus();
-            window.location.href = `/b/${a.businessId}`;
+            window.location.href = `/b/${a.businessId}/inbox/${a.conversationId}`;
             n.close();
           };
           return;
@@ -131,7 +131,7 @@ export function HandoffAlerts() {
               <span className="alert-icon" aria-hidden>!</span>
               <div>
                 <strong>{a.test ? "[Test] " : ""}{a.businessName}: a customer needs you</strong>
-                <div className="muted">{a.customer} — {a.reason}.{a.lastMessage ? ` “${a.lastMessage}”` : ""} Reply from the business WhatsApp.</div>
+                <div className="muted">{a.customer} — {a.reason}.{a.lastMessage ? ` “${a.lastMessage}”` : ""} <a href={`/b/${a.businessId}/inbox/${a.conversationId}`}>Open the chat</a></div>
               </div>
               <button type="button" className="icon-button" aria-label="Dismiss" onClick={() => setBanners((b) => b.filter((x) => x.conversationId !== a.conversationId))}><Close /></button>
             </div>

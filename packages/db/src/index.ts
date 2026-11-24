@@ -5,3 +5,4 @@ export * from "./business";
 export * from "./channels";
 export * from "./coverage";
 export * from "./interview";
+export * from "./inbox";

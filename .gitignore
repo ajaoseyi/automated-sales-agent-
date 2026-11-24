@@ -11,3 +11,6 @@ coverage/
 dist/
 *.tsbuildinfo
 next-env.d.ts
+
+# Model eval reports (apps/worker test:evals)
+evals/reports/

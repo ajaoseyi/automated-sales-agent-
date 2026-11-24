@@ -3,14 +3,18 @@ import { QUEUES, SANDBOX_CHANNEL, sql, type BusinessJob, type Db, type Tx } from
 import { chatWithTools, llmAvailable, traced, withTraceAttributes, type ChatMessage, type ToolChatMessage, type ToolSpec, type TraceHandle } from "@sa/llm";
 import { openSession, openToken } from "@sa/mcp";
 import { businessHandler } from "../handler";
-import { buildSystemPrompt, parseAgentReply, type AgentContext, type ParsedReply } from "../agent/prompt";
+import { parseAgentReply, type AgentContext, type ParsedReply } from "../agent/prompt";
 import { loadAgentTools, runToolLoop, toolsPromptSection, type AgentTools, type ToolCallLog } from "../agent/tools";
 import { bookingConfig, bookingLinkTool, bookingPromptSection } from "../agent/booking";
 import { photosPromptSection, photosTool, type PhotoRef, type ProductPhotos } from "../agent/photos";
 import { newSalesState, salesTools, type CatalogProduct, type Limits, type Quote, type Zone } from "../agent/sales";
 import { amountsIn, customerAmounts, guardReply, urlsIn, type GuardContext } from "../agent/guard";
-import { sandboxAdapter, whatsappAdapter, type ChannelAdapter, type SentPhoto } from "../agent/channel";
+import { sandboxAdapter, whatsappAdapter, whatsappTokenFor, type ChannelAdapter, type SentPhoto } from "../agent/channel";
 import { redactText } from "../extract/redact";
+import { HISTORY_LIMIT } from "../agent/summary";
+import { assembleContext } from "../agent/context";
+import { maybeQueueSummary, messagesAfterCursor } from "./summarize-conversation";
+import { factAmounts, mergeFacts, parseFacts, type CaseFacts, type OrderFact } from "../agent/facts";
 
 export interface AgentTurnJob extends BusinessJob {
   conversationId: string;
@@ -18,7 +22,6 @@ export interface AgentTurnJob extends BusinessJob {
   messageId: string;
 }
 
-const HISTORY_LIMIT = 20;
 /** Logged only: a blocked reply leads to a silent handoff, so this is never sent. */
 const FALLBACK_HANDOFF = "(blocked by the guard; handed to a teammate)";
 
@@ -59,9 +62,11 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
   }
 
   const channel: ChannelAdapter =
-    turn.channel.kind === "whatsapp" ? whatsappAdapter(tx, businessId, turn.channel.phoneNumberId, turn.channel.to) : sandboxAdapter();
+    turn.channel.kind === "whatsapp" ? whatsappAdapter(tx, businessId, turn.channel.phoneNumberId, turn.channel.to, turn.channel.accessToken) : sandboxAdapter();
 
-  let system = buildSystemPrompt(turn.context);
+  // Business facts + case facts/orders + rolling summary, and the history window (variant C).
+  const ctx = assembleContext({ agent: turn.context, facts: turn.facts, orders: turn.orders, summary: turn.summary, history: turn.history }, "C");
+  let system = ctx.system;
   turn.tools.builtins = [];
   // Sales tools (always): catalog search, exact quotes, discount check, ready_to_pay, handoff.
   // The app never takes money: ready_to_pay either unlocks the business's own
@@ -110,7 +115,7 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
     }
   };
 
-  const base: ToolChatMessage[] = [{ role: "system", content: system }, ...turn.history];
+  const base: ToolChatMessage[] = [{ role: "system", content: system }, ...ctx.history];
   const out = await runToolLoop(
     { chat: callModel, openSession, token: (c) => openToken(businessId, c.id, c.sealedToken) },
     base,
@@ -179,6 +184,13 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
   }
 
   await tx(async (trx) => {
+    // Merge this turn's facts with the stored ones (re-read here so a teammate's
+    // or another turn's write since loadTurn isn't lost).
+    const stored = await trx.selectFrom("conversations").select("facts").where("id", "=", conversationId).executeTakeFirst();
+    const merged = mergeFacts(parseFacts(stored?.facts), sales.facts);
+    if (merged.changed) {
+      await trx.updateTable("conversations").set({ facts: JSON.stringify(merged.facts) }).where("id", "=", conversationId).execute();
+    }
     if (toolCalls.length) {
       await trx
         .insertInto("tool_calls")
@@ -199,7 +211,7 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
     if (!silent) {
       await trx
         .insertInto("messages")
-        .values({ business_id: businessId, conversation_id: conversationId, direction: "outbound", sender: "agent", text: reply.text, channel_message_id: sentId })
+        .values({ business_id: businessId, conversation_id: conversationId, direction: "outbound", sender: "agent", text: reply.text, channel_message_id: sentId, status: sentId ? "sent" : null })
         .execute();
       // Keep the business's checkout link that went out with the agreed order.
       if (sales.checkout && link) {
@@ -219,6 +231,7 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
             text: `[photo${p.caption ? `: ${p.caption}` : ""}]`,
             media_ref: p.mediaRef,
             channel_message_id: p.channelMessageId,
+            status: p.channelMessageId ? ("sent" as const) : null,
           })),
         )
         .execute();
@@ -247,6 +260,8 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
         .execute();
     }
   });
+  // The agent's reply (and photos) count too, so +1.
+  await maybeQueueSummary(boss, businessId, conversationId, turn.unsummarised + 1 + sentPhotos.length);
   if (silent) {
     console.log(`[agent-turn] conversation ${conversationId} handed to a human (silently): ${reply.handoffReason}`);
     await boss.send(QUEUES.notifyHandoff.name, { businessId, conversationId, reason: reply.handoffReason! }, { singletonKey: conversationId });
@@ -275,7 +290,7 @@ async function insertOrder(trx: Tx, businessId: string, conversationId: string, 
   return row.id;
 }
 
-type TurnChannel = { kind: "whatsapp"; phoneNumberId: string; to: string } | { kind: "sandbox" };
+type TurnChannel = { kind: "whatsapp"; phoneNumberId: string; to: string; accessToken?: string } | { kind: "sandbox" };
 
 interface Turn {
   context: AgentContext;
@@ -285,6 +300,11 @@ interface Turn {
   channel: TurnChannel;
   catalog: { products: CatalogProduct[]; zones: Zone[]; limits: Limits };
   guard: GuardContext;
+  summary: string | null;
+  /** Messages newer than the summary (this turn's inbound included). */
+  unsummarised: number;
+  facts: CaseFacts;
+  orders: OrderFact[];
 }
 
 export async function loadTurn(trx: Tx, businessId: string, conversationId: string, messageId: string): Promise<Turn | null> {
@@ -292,7 +312,7 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     .selectFrom("conversations")
     .innerJoin("customers", "customers.id", "conversations.customer_id")
     .leftJoin("channel_accounts", "channel_accounts.id", "conversations.channel_account_id")
-    .select(["conversations.status", "conversations.channel", "customers.channel_user_id", "channel_accounts.provider", "channel_accounts.external_id"])
+    .select(["conversations.status", "conversations.channel", "conversations.facts", "conversations.summary", "conversations.summary_through_message_id", "customers.channel_user_id", "channel_accounts.provider", "channel_accounts.external_id"])
     .where("conversations.id", "=", conversationId)
     .executeTakeFirst();
   if (!convo || convo.status !== "agent") return null;
@@ -300,7 +320,7 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     convo.channel === SANDBOX_CHANNEL
       ? { kind: "sandbox" }
       : convo.provider === "whatsapp_cloud" && convo.external_id
-        ? { kind: "whatsapp", phoneNumberId: convo.external_id, to: convo.channel_user_id }
+        ? { kind: "whatsapp", phoneNumberId: convo.external_id, to: convo.channel_user_id, accessToken: await whatsappTokenFor(trx, businessId, convo.external_id) }
         : null;
   if (!channel) return null;
 
@@ -319,6 +339,7 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     .select(["direction", "text"])
     .where("conversation_id", "=", conversationId)
     .orderBy("created_at", "desc")
+    .orderBy("id", "desc")
     .limit(HISTORY_LIMIT)
     .execute();
   const inbound = rows.filter((r) => r.direction === "inbound").map((r) => r.text);
@@ -348,11 +369,12 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
   const lim = await trx.selectFrom("business_limits").select(["max_discount_pct", "approval_threshold_kobo"]).where("business_id", "=", businessId).executeTakeFirst();
   const limits: Limits = { max_discount_pct: Number(lim?.max_discount_pct ?? 0), approval_threshold_kobo: Number(lim?.approval_threshold_kobo ?? 0) };
 
-  // The live (approved) profile. Until a business approves one, the demo falls
-  // back to its draft so a freshly onboarded business can be tried.
+  // The working profile: rules go live as soon as they're saved, so this is the
+  // (single) draft version. A version published under the old approval flow is
+  // only a fallback for a business that somehow has no draft.
   const profile =
-    (await trx.selectFrom("profile_versions").select(["id", "tone_summary", "faqs"]).where("business_id", "=", businessId).where("status", "=", "approved").executeTakeFirst()) ??
-    (await trx.selectFrom("profile_versions").select(["id", "tone_summary", "faqs"]).where("business_id", "=", businessId).where("status", "=", "draft").executeTakeFirst());
+    (await trx.selectFrom("profile_versions").select(["id", "tone_summary", "faqs"]).where("business_id", "=", businessId).where("status", "=", "draft").executeTakeFirst()) ??
+    (await trx.selectFrom("profile_versions").select(["id", "tone_summary", "faqs"]).where("business_id", "=", businessId).where("status", "=", "approved").executeTakeFirst());
 
   const allCards = profile
     ? await trx.selectFrom("protocol_cards").select(["title", "rule_summary", "visibility"]).where("profile_version_id", "=", profile.id).where("status", "!=", "rejected").execute()
@@ -368,14 +390,37 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     .where("status", "=", "approved")
     .execute();
 
+  const facts = parseFacts(convo.facts);
+  const pending = await messagesAfterCursor(trx, conversationId, convo.summary_through_message_id)
+    .select((eb) => eb.fn.countAll<string>().as("n"))
+    .executeTakeFirstOrThrow();
+  const orderRows = await trx
+    .selectFrom("orders")
+    .select(["id", "items", "delivery_zone", "total_kobo", "status", "created_at"])
+    .where("conversation_id", "=", conversationId)
+    .orderBy("created_at", "desc")
+    .limit(3)
+    .execute();
+  const orders: OrderFact[] = orderRows.reverse().map((o) => ({
+    id: o.id,
+    items: Array.isArray(o.items) ? o.items : [],
+    delivery_zone: o.delivery_zone,
+    total_kobo: Number(o.total_kobo),
+    status: o.status,
+    created_at: new Date(o.created_at as unknown as string),
+  }));
+
   const faqs = Array.isArray(profile?.faqs) ? (profile!.faqs as AgentContext["faqs"]) : [];
   const allowedKobo = new Set<number>([
     ...products.map((p) => p.price_kobo),
     ...zones.map((z) => z.fee_kobo),
     ...amountsIn(cards.map((c) => c.rule_summary)),
+    // Rules can be the owner's own words ("delivery na 2k"), so read them as loosely as customer text.
+    ...customerAmounts(cards.map((c) => c.rule_summary)),
     ...amountsIn(faqs.flatMap((f) => [f.a ?? f.answer, f.q ?? f.question])),
     ...amountsIn(products.map((p) => p.description)),
     ...customerAmounts(inbound),
+    ...factAmounts(facts, orders),
   ]);
   // Links the agent may send besides this turn's tool links: the business's own
   // facts and links already sent in this chat. Never a link a customer pasted.
@@ -408,6 +453,10 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     photos: channel.kind === "whatsapp" ? await loadProductPhotos(trx) : [],
     channel,
     catalog: { products, zones, limits },
+    summary: convo.summary,
+    unsummarised: Number(pending.n),
+    facts,
+    orders,
     guard: { allowedKobo, allowedUrls, secrets: [...new Set(escalations.map((e) => e.escalation_contact).filter((c): c is string => !!c))], internalTexts: internal },
   };
 }

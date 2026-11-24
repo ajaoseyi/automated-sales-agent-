@@ -5,10 +5,10 @@ import { businessHandler } from "../handler";
 const BATCH = 50;
 
 /**
- * Embed the live (approved) profile's cards that have no vector yet, or one
- * from a different model. Approved cards can't be updated by the system actor
- * under RLS, so vectors are written through app.set_card_embedding(), which
- * touches only the embedding columns of this business's cards.
+ * Embed the working profile's cards (the ones the agent uses) that have no
+ * vector yet, or one from a different model. Vectors are written through
+ * app.set_card_embedding(), which touches only the embedding columns of this
+ * business's cards (and also reaches older cards in 'approved' status).
  */
 export function embedCardsHandler(db: Db) {
   return businessHandler<BusinessJob>(db, async ({ tx }) => {
@@ -23,8 +23,8 @@ export function embedCardsHandler(db: Db) {
         .selectFrom("protocol_cards")
         .innerJoin("profile_versions", "profile_versions.id", "protocol_cards.profile_version_id")
         .select(["protocol_cards.id", "protocol_cards.title", "protocol_cards.rule_summary"])
-        .where("profile_versions.status", "=", "approved")
-        .where("protocol_cards.status", "=", "approved")
+        .where("profile_versions.status", "=", "draft")
+        .where("protocol_cards.status", "!=", "rejected")
         .where((eb) => eb.or([eb("protocol_cards.embedding", "is", null), eb("protocol_cards.embedding_model", "!=", modelId)]))
         .execute(),
     );

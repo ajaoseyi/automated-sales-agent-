@@ -78,7 +78,7 @@ export function InterviewChat(props: {
             )}
           </section>
         ) : (
-          <p className="notice ok">Every core situation has a rule or was skipped.&nbsp;<Link href={`/b/${props.businessId}/review`}>Review and publish</Link></p>
+          <p className="notice ok">Every core situation has a rule or was skipped.&nbsp;<Link href={`/b/${props.businessId}/onboarding/protocols`}>See your answers</Link></p>
         )}
         {error && <p className="notice danger" role="alert">{error}</p>}
       </>

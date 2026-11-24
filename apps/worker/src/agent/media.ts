@@ -53,10 +53,11 @@ export async function mediaIdFor(
   businessId: string,
   phoneNumberId: string,
   photo: StoredPhoto,
+  accessToken?: string,
 ): Promise<string> {
   if (photo.mediaId) return photo.mediaId;
   const bytes = await tx((trx) => readStoredPhoto(trx, businessId, photo.storagePath));
-  const mediaId = await uploadMedia({ phoneNumberId, bytes, mimeType: photo.mimeType, filename: photo.mimeType === "image/png" ? "photo.png" : "photo.jpg" });
+  const mediaId = await uploadMedia({ phoneNumberId, accessToken, bytes, mimeType: photo.mimeType, filename: photo.mimeType === "image/png" ? "photo.png" : "photo.jpg" });
   await tx((trx) =>
     trx
       .updateTable("product_images")

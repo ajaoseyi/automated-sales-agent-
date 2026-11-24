@@ -11,8 +11,8 @@ export function AppNav({ businessId }: { businessId: string }) {
   }
   const items = [
     { href: base, label: "Overview", active: path === base },
-    { href: `${base}/onboarding`, label: "Setup", active: false },
-    { href: `${base}/review`, label: "Rules", active: path.startsWith(`${base}/review`) || path.startsWith(`${base}/interview`) },
+    { href: `${base}/inbox`, label: "Inbox", active: path.startsWith(`${base}/inbox`) },
+    { href: `${base}/onboarding`, label: "Setup", active: path.startsWith(`${base}/interview`) },
     { href: `${base}/connections`, label: "Connections", active: path.startsWith(`${base}/connections`) },
   ];
   return (

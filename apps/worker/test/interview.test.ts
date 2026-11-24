@@ -32,8 +32,13 @@ describe("judgeAnswer", () => {
 
   it("returns a rule, an internal flag, or a handoff", async () => {
     expect(await judgeAnswer(base, async () => 'Here: {"action":"rule","rule":"Exchange within 7 days.","internal":false}')).toEqual({ action: "rule", rule: "Exchange within 7 days.", internal: false });
-    expect(await judgeAnswer(base, async () => '{"action":"rule","rule":"Lowest price is ₦20,000.","internal":true}')).toMatchObject({ internal: true });
+    expect(await judgeAnswer(base, async () => '{"action":"rule","rule":"Exchange within 7 days. Never mention refunds.","internal":true}')).toMatchObject({ internal: true });
     expect(await judgeAnswer(base, async () => '{"action":"handoff","rule":""}')).toEqual({ action: "handoff", rule: "Hand these chats to the owner." });
+  });
+
+  it("keeps the owner's answer when the rule changes their numbers", async () => {
+    expect(await judgeAnswer(base, async () => '{"action":"rule","rule":"Exchange within 14 days.","internal":false}')).toMatchObject({ rule: "we dey exchange within 7 days", fallback: true });
+    expect(await judgeAnswer(base, async () => '{"action":"rule","rule":"Exchange within 7 days for a ₦500 fee.","internal":false}')).toMatchObject({ fallback: true });
   });
 
   it("keeps the owner's answer when the model reply is garbled or there is no model", async () => {

@@ -8,7 +8,7 @@ import { createDb, sql, withSystem, type Db, type DocumentExtraction } from "@sa
 import { loadEnv } from "@sa/db/env";
 import { migrate } from "@sa/db/migrate";
 import { DEMO_BUSINESS_ID as A, seedDemo } from "@sa/db/seed";
-import { merge } from "../src/handlers/merge-profile";
+import { merge, translatePending } from "../src/handlers/merge-profile";
 
 loadEnv();
 const APP_URL = process.env.TEST_DATABASE_URL;
@@ -76,6 +76,20 @@ describe.skipIf(!APP_URL || !OWNER_URL)("merge-profile (system actor, RLS)", () 
       { situation_key: "refund_request", source: "document", visibility: "public", source_ref: DOC },
       { situation_key: null, source: "document", visibility: "internal", source_ref: DOC },
     ]);
+  });
+
+  it("translates typed answers once, as the system actor, and again only when reworded", async () => {
+    const tx = <T,>(fn: Parameters<typeof withSystem<T>>[2]) => withSystem(app, { businessId: A }, fn);
+    let calls = 0;
+    const llm = async () => (calls++, JSON.stringify({ rule: "Apologise for the delay.", internal: false, unclear: "Do you offer anything for the delay?" }));
+    expect(await translatePending(A, tx, llm)).toBe(1);
+    const card = () => owner.selectFrom("protocol_cards").select(["rule_summary", "rule_from", "rule_note", "owner_words"]).where("business_id", "=", A).where("situation_key", "=", "late_delivery").where("source", "=", "form").executeTakeFirstOrThrow();
+    expect(await card()).toEqual({ rule_summary: "Apologise for the delay.", rule_from: "Sorry", rule_note: "Do you offer anything for the delay?", owner_words: "Sorry" });
+
+    expect(await translatePending(A, tx, llm)).toBe(0); // nothing changed
+    await owner.updateTable("protocol_cards").set({ owner_words: "Sorry o" }).where("business_id", "=", A).where("situation_key", "=", "late_delivery").execute();
+    expect(await translatePending(A, tx, llm)).toBe(1);
+    expect(calls).toBe(2);
   });
 
   it("is idempotent, and drops a deleted document's cards on the next merge", async () => {

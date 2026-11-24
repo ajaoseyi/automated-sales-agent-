@@ -46,8 +46,3 @@ export async function enqueueMergeProfile(job: BusinessJob) {
 export async function enqueueInterviewStep(job: BusinessJob & { sessionId: string; messageId: string }) {
   return (await boss()).send(QUEUES.interviewStep.name, job, { singletonKey: job.messageId });
 }
-
-/** Embed the newly published profile's cards. */
-export async function enqueueEmbedCards(job: BusinessJob) {
-  return (await boss()).send(QUEUES.embedCards.name, job, { singletonKey: job.businessId, startAfter: 2 });
-}

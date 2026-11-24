@@ -11,6 +11,13 @@ export async function resolveChannelAccount(db: Db, provider: ChannelProvider, e
   return rows[0]?.id ?? null;
 }
 
+/** The business that owns a number, whatever its status (null: not linked anywhere). */
+export async function channelAccountOwner(db: Db | Tx, provider: ChannelProvider, externalId: string): Promise<string | null> {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(externalId)) return null;
+  const { rows } = await sql<{ id: string | null }>`select app.channel_account_owner(${provider}, ${externalId}) as id`.execute(db);
+  return rows[0]?.id ?? null;
+}
+
 export interface InboundMessage {
   provider: ChannelProvider;
   /** Channel name stored on customers / conversations ('whatsapp'). */
@@ -93,6 +100,7 @@ export async function recordInboundMessage(trx: Tx, businessId: string, m: Inbou
     .updateTable("conversations")
     .set({
       last_message_at: sql`now()`,
+      last_inbound_at: sql`now()`,
       ...(status !== conversation.status ? { status, escalation_reason: null, assigned_to: null, paused_at: null, handoff_notified_at: null } : {}),
     })
     .where("id", "=", conversation.id)
@@ -244,7 +252,7 @@ export async function recordSandboxMessage(
     .values({ business_id: businessId, conversation_id: conversation.id, direction: "inbound", sender: "customer", text: m.text })
     .returning("id")
     .executeTakeFirstOrThrow();
-  await trx.updateTable("conversations").set({ last_message_at: sql`now()` }).where("id", "=", conversation.id).execute();
+  await trx.updateTable("conversations").set({ last_message_at: sql`now()`, last_inbound_at: sql`now()` }).where("id", "=", conversation.id).execute();
   await trx.insertInto("usage_events").values({ business_id: businessId, kind: "message", channel: SANDBOX_CHANNEL, direction: "inbound", sender: "customer", conversation_id: conversation.id }).execute();
   return { conversationId: conversation.id, messageId: message.id, status: conversation.status };
 }

@@ -187,6 +187,10 @@ export interface ProtocolCardsTable {
   title: string;
   owner_words: string;
   rule_summary: string;
+  /** owner_words the rule_summary was translated from; null/different = not translated yet. */
+  rule_from: Generated<string | null>;
+  /** What the AI found unclear in the owner's answer, shown beside the rule. */
+  rule_note: Generated<string | null>;
   source: CardSource;
   source_ref: string | null;
   evidence: string | null;
@@ -255,11 +259,17 @@ export interface ConversationsTable {
   status: Generated<ConversationStatus>;
   assigned_to: string | null;
   summary: string | null;
+  /** The newest message the rolling summary covers. */
+  summary_through_message_id: string | null;
+  /** Case facts (see CaseFacts in the worker): address, area, last quote, notes. */
+  facts: Json<Record<string, unknown>>;
   escalation_reason: string | null;
   last_message_at: Generated<Timestamp>;
   created_at: Generated<Timestamp>;
   paused_at: Timestamp | null;
   handoff_notified_at: Timestamp | null;
+  /** The customer's latest message: WhatsApp allows free-form replies for 24 h after it. */
+  last_inbound_at: Timestamp | null;
 }
 
 export type ChannelProvider = "whatsapp_cloud";
@@ -274,7 +284,12 @@ export interface ChannelAccountsTable {
   display_number: string | null;
   label: string | null;
   mode: Generated<ChannelAccountMode>;
-  status: Generated<"active" | "disabled">;
+  status: Generated<"active" | "disabled" | "disconnected">;
+  /** Business token from Embedded Signup (sealed). Null: sends with WHATSAPP_ACCESS_TOKEN. */
+  access_token_encrypted: Buffer | null;
+  connected_via: Generated<"manual" | "embedded_signup">;
+  verified_name: string | null;
+  last_error: string | null;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -333,7 +348,21 @@ export interface MessagesTable {
   text: string | null;
   media_ref: string | null;
   channel_message_id: string | null;
+  /** Delivery of an outbound WhatsApp message; null when not tracked. */
+  status: MessageStatus | null;
+  /** Why sending failed, in words a teammate can act on. */
+  error: string | null;
+  updated_at: Timestamp | null;
   created_at: Generated<Timestamp>;
+}
+
+export type MessageStatus = "pending" | "sent" | "delivered" | "read" | "failed";
+
+export interface ConversationReadsTable {
+  user_id: string;
+  conversation_id: string;
+  business_id: string;
+  last_read_at: Generated<Timestamp>;
 }
 
 export interface OrderItem {
@@ -433,6 +462,7 @@ export interface DB {
   tool_calls: ToolCallsTable;
   conversations: ConversationsTable;
   messages: MessagesTable;
+  conversation_reads: ConversationReadsTable;
   orders: OrdersTable;
   sandbox_links: SandboxLinksTable;
   usage_events: UsageEventsTable;

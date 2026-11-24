@@ -1,4 +1,4 @@
-import type { QueueOptions } from "pg-boss";
+import type { Queue } from "pg-boss";
 
 export const PGBOSS_SCHEMA = "pgboss";
 
@@ -20,7 +20,12 @@ export const QUEUES = {
   embedCards: { name: "embed-cards", options: { retryLimit: 5, retryDelay: 30, retryBackoff: true, retryDelayMax: 900, expireInSeconds: 600 } },
   /** Alert the sales person that a chat was handed over (silently) to them. */
   notifyHandoff: { name: "notify-handoff", options: { retryLimit: 5, retryDelay: 10, retryBackoff: true, retryDelayMax: 300, expireInSeconds: 120 } },
-} as const satisfies Record<string, { name: string; options: QueueOptions }>;
+  /**
+   * Fold messages that left the agent's history window into the conversation's rolling summary.
+   * "short": at most one waiting job per conversation (singletonKey), while a running one can queue its follow-up.
+   */
+  summarizeConversation: { name: "summarize-conversation", options: { policy: "short", retryLimit: 3, retryDelay: 30, retryBackoff: true, retryDelayMax: 600, expireInSeconds: 300 } },
+} as const satisfies Record<string, { name: string; options: Omit<Queue, "name"> }>;
 
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES]["name"];
 

@@ -2,6 +2,7 @@ import "server-only";
 import { computeCoverage, sql, type Coverage, type DocumentExtraction, type Tx } from "@sa/db";
 
 export interface DocCard {
+  id: string;
   situation_key: string | null;
   title: string;
   rule_summary: string;
@@ -12,7 +13,8 @@ export interface DocCard {
 }
 
 /**
- * The draft profile as the owner sees it during setup: their own answers, the
+ * The working profile (what the agent uses; there is no publish step) as the
+ * owner sees it during setup: their own answers and how the AI read them, the
  * rules the worker found in their documents, and live coverage. Run inside
  * tenant() (RLS scopes every table to this business).
  */
@@ -25,10 +27,13 @@ export async function loadDraftProfile(trx: Tx) {
         // source_ref is text (a document id, or "onboarding" for form answers)
         .leftJoin("documents", (j) => j.on(sql<boolean>`documents.id::text = protocol_cards.source_ref`))
         .select([
+          "protocol_cards.id",
           "protocol_cards.situation_key",
           "protocol_cards.title",
           "protocol_cards.owner_words",
           "protocol_cards.rule_summary",
+          "protocol_cards.rule_from",
+          "protocol_cards.rule_note",
           "protocol_cards.evidence",
           "protocol_cards.visibility",
           "protocol_cards.source",
@@ -47,13 +52,19 @@ export async function loadDraftProfile(trx: Tx) {
     .execute();
 
   const answers = new Map<string, string>();
+  /** How the AI read each typed answer. pending = not translated from the current words yet. */
+  const readings = new Map<string, { rule: string; note: string | null; internal: boolean; pending: boolean }>();
   const interviewKeys = new Set<string>();
   const docCards: DocCard[] = [];
   for (const c of cards) {
-    if (c.source === "form" && c.situation_key) answers.set(c.situation_key, c.owner_words);
+    if (c.source === "form" && c.situation_key) {
+      answers.set(c.situation_key, c.owner_words);
+      readings.set(c.situation_key, { rule: c.rule_summary, note: c.rule_note, internal: c.visibility === "internal", pending: c.rule_from !== c.owner_words });
+    }
     else if (c.source === "interview" && c.situation_key) interviewKeys.add(c.situation_key);
     else if (c.source === "document")
       docCards.push({
+        id: c.id,
         situation_key: c.situation_key,
         title: c.title,
         rule_summary: c.rule_summary,
@@ -83,6 +94,7 @@ export async function loadDraftProfile(trx: Tx) {
     versionId: version?.id ?? null,
     situations,
     answers,
+    readings,
     docCards,
     coverage,
     faqs: (Array.isArray(version?.faqs) ? version!.faqs : []) as { q: string; a: string }[],

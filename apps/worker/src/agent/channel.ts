@@ -1,5 +1,5 @@
 import type { Tx } from "@sa/db";
-import { sendImage, sendText, WhatsAppSendError } from "@sa/whatsapp";
+import { openAccessToken, sendImage, sendText, WhatsAppSendError } from "@sa/whatsapp";
 import { loadStoredPhotos, mediaIdFor } from "./media";
 import type { PhotoRef } from "./photos";
 
@@ -32,13 +32,29 @@ export function sandboxAdapter(): ChannelAdapter {
   return { channel: "sandbox", photos: false, sendText: async () => ({ ok: true, id: null }), sendPhotos: async () => [] };
 }
 
-export function whatsappAdapter(tx: TxRunner, businessId: string, phoneNumberId: string, to: string): ChannelAdapter {
+/**
+ * The token to send from a number with: its own (connected from the dashboard
+ * through Embedded Signup) or undefined, meaning WHATSAPP_ACCESS_TOKEN (a number
+ * linked by hand with db:link-whatsapp).
+ */
+export async function whatsappTokenFor(trx: Tx, businessId: string, phoneNumberId: string): Promise<string | undefined> {
+  const row = await trx
+    .selectFrom("channel_accounts")
+    .select(["id", "access_token_encrypted"])
+    .where("provider", "=", "whatsapp_cloud")
+    .where("external_id", "=", phoneNumberId)
+    .where("business_id", "=", businessId)
+    .executeTakeFirst();
+  return row ? openAccessToken(businessId, row.id, row.access_token_encrypted) : undefined;
+}
+
+export function whatsappAdapter(tx: TxRunner, businessId: string, phoneNumberId: string, to: string, accessToken?: string): ChannelAdapter {
   return {
     channel: "whatsapp",
     photos: true,
     async sendText(body) {
       try {
-        return { ok: true, id: await sendText({ phoneNumberId, to, body }) };
+        return { ok: true, id: await sendText({ phoneNumberId, accessToken, to, body }) };
       } catch (e) {
         // e.g. 131030 recipient not in the test number's allowed list, or 131047 outside the 24h window.
         if (e instanceof WhatsAppSendError && e.permanent) return { ok: false, permanent: true, reason: `${e.message} (code ${e.code ?? "?"})` };
@@ -56,11 +72,11 @@ export function whatsappAdapter(tx: TxRunner, businessId: string, phoneNumberId:
           if (img.kind === "stored") {
             const photo = stored.get(img.imageId);
             if (!photo) continue; // deleted since the turn started
-            const mediaId = await mediaIdFor(tx, businessId, phoneNumberId, photo);
-            const id = await sendImage({ phoneNumberId, to, mediaId, caption: img.caption });
+            const mediaId = await mediaIdFor(tx, businessId, phoneNumberId, photo, accessToken);
+            const id = await sendImage({ phoneNumberId, accessToken, to, mediaId, caption: img.caption });
             sent.push({ caption: img.caption, mediaRef: `product_image:${photo.id}`, channelMessageId: id });
           } else {
-            const id = await sendImage({ phoneNumberId, to, link: img.url, caption: img.caption });
+            const id = await sendImage({ phoneNumberId, accessToken, to, link: img.url, caption: img.caption });
             sent.push({ caption: img.caption, mediaRef: img.url.slice(0, 2000), channelMessageId: id });
           }
         } catch (e) {

@@ -1,5 +1,5 @@
-import { recordHumanEcho, recordInboundMessage, resolveChannelAccount, withSystem } from "@sa/db";
-import { parseEchoes, parseWebhook, verifySignature } from "@sa/whatsapp";
+import { recordHumanEcho, recordInboundMessage, recordMessageStatuses, resolveChannelAccount, withSystem } from "@sa/db";
+import { parseEchoes, parseStatuses, parseWebhook, verifySignature } from "@sa/whatsapp";
 import { getDb } from "@/lib/db";
 import { enqueueAgentTurn } from "@/lib/jobs";
 
@@ -83,6 +83,21 @@ export async function POST(req: Request) {
     } catch (err) {
       failed++;
       console.error(`[whatsapp] failed to store echo ${e.messageId}:`, err);
+    }
+  }
+  // Delivery ticks (sent / delivered / read / failed) for messages we sent, grouped by number.
+  const byNumber = new Map<string, ReturnType<typeof parseStatuses>>();
+  for (const st of parseStatuses(body)) byNumber.set(st.phoneNumberId, [...(byNumber.get(st.phoneNumberId) ?? []), st]);
+  for (const [phoneNumberId, statuses] of byNumber) {
+    try {
+      const businessId = await resolveChannelAccount(db, "whatsapp_cloud", phoneNumberId);
+      if (!businessId) continue;
+      await withSystem(db, { businessId }, (trx) =>
+        recordMessageStatuses(trx, businessId, statuses.map((st) => ({ channelMessageId: st.messageId, status: st.status, error: st.error }))),
+      );
+    } catch (err) {
+      // Ticks are cosmetic: log, don't make Meta redeliver the batch for them.
+      console.error(`[whatsapp] failed to store ${statuses.length} status update(s):`, err);
     }
   }
   // A 500 makes Meta redeliver the batch; messages already stored are skipped by

@@ -49,7 +49,9 @@ fi
 
 # --- 2. HTTPS vhost ----------------------------------------------------------
 if [[ $PUBLIC_PATHS == all ]]; then
-  ROUTES="    location / { proxy_pass http://127.0.0.1:$PORT; }"
+  # Room for document uploads (MAX_UPLOAD_MB=20 plus multipart overhead); nginx's default is 1m.
+  ROUTES="    location ^~ /api/whatsapp/ { client_max_body_size 1m; proxy_pass http://127.0.0.1:$PORT; }
+    location / { client_max_body_size 25m; proxy_pass http://127.0.0.1:$PORT; }"
 else
   ROUTES="    location ^~ /api/whatsapp/ { client_max_body_size 1m; proxy_pass http://127.0.0.1:$PORT; }
     location = /api/health { proxy_pass http://127.0.0.1:$PORT; }

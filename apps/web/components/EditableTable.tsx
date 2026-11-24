@@ -25,8 +25,10 @@ export function EditableTable<R extends Record<string, unknown>>(props: {
   addLabel: string;
   emptyText: string;
   readOnly?: boolean;
+  /** Non-editable column rendered after the inputs (e.g. inline photo uploads). Not posted with `rows`. */
+  extra?: { label: string; width?: string; render: (row: R, index: number) => React.ReactNode };
 }) {
-  const { columns, rows, onChange, readOnly } = props;
+  const { columns, rows, onChange, readOnly, extra } = props;
   const set = (i: number, key: keyof R, value: unknown) => onChange(rows.map((r, j) => (j === i ? { ...r, [key]: value } : r)));
   const remove = (i: number) => onChange(rows.filter((_, j) => j !== i));
 
@@ -41,6 +43,7 @@ export function EditableTable<R extends Record<string, unknown>>(props: {
             <thead>
               <tr>
                 {columns.map((c) => <th key={c.key} style={{ width: c.width }} className={c.type === "checkbox" ? "center" : undefined}>{c.label}</th>)}
+                {extra && <th style={{ width: extra.width }}>{extra.label}</th>}
                 {!readOnly && <th style={{ width: 48 }}><span className="sr-only">Remove</span></th>}
               </tr>
             </thead>
@@ -65,6 +68,7 @@ export function EditableTable<R extends Record<string, unknown>>(props: {
                       </td>
                     );
                   })}
+                  {extra && <td data-label={extra.label} className="cell-extra">{extra.render(r, i)}</td>}
                   {!readOnly && (
                     <td className="cell-remove">
                       <button type="button" className="icon-button" aria-label={`Remove row ${i + 1}`} onClick={() => remove(i)}><Close /></button>

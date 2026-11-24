@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MAX_FOLLOWUPS } from "@sa/db";
 import { firstJsonObject, type LlmCall } from "../extract/extract";
+import { faithfulnessProblems } from "../rules/translate";
 
 /**
  * Decide what to do with the owner's answer for one situation: save it as a
@@ -47,6 +48,7 @@ export function judgePrompt(i: JudgeInput): string {
       ? "- Ask a follow-up ONLY if a detail the assistant truly needs is missing or unclear (e.g. a number, a time limit, who pays). Don't ask for things already answered."
       : "",
     "- Write the rule only from what the owner said. Never add policies, numbers or promises they didn't give.",
+    "- Keep every condition, exception, amount and time period the owner gave, and copy numbers, ₦ amounts and links exactly. The rule is used with real customers without review.",
     "- internal=true if the rule contains something customers must not be told (cost price, lowest price, private limits).",
   ]
     .filter(Boolean)
@@ -74,5 +76,9 @@ export async function judgeAnswer(i: JudgeInput, llm: LlmCall | null): Promise<V
     return fallback;
   }
   if (parsed.action === "handoff") return { action: "handoff", rule: parsed.rule || "Hand these chats to the owner." };
-  return parsed.rule ? { action: "rule", rule: parsed.rule, internal: parsed.internal } : fallback;
+  if (!parsed.rule) return fallback;
+  // Rules go live without review: one that changes the owner's numbers, amounts
+  // or contacts is never used. The owner's own words are kept instead.
+  if (faithfulnessProblems(ownerWords, parsed.rule).length) return { ...fallback, internal: parsed.internal };
+  return { action: "rule", rule: parsed.rule, internal: parsed.internal };
 }

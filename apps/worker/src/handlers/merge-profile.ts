@@ -1,20 +1,91 @@
-import { draftVersionId, type BusinessJob, type Db, type DocumentExtraction, type Tx } from "@sa/db";
+import type { PgBoss } from "pg-boss";
+import { draftVersionId, QUEUES, sql, type BusinessJob, type Db, type DocumentExtraction, type Tx } from "@sa/db";
+import { chat, llmAvailable } from "@sa/llm";
 import { businessHandler } from "../handler";
 import { mergeProfile } from "../extract/merge";
+import type { LlmCall } from "../extract/extract";
+import { translateAnswer } from "../rules/translate";
 
 /**
- * Rebuild the draft profile from everything known so far: every read document
- * plus the owner's form answers. Runs in one transaction as the system actor,
- * which RLS limits to DRAFT profile versions and DRAFT cards.
+ * Rebuild the working profile (the one the agent uses; there is no publish
+ * step) from everything known so far:
+ *  1. translate the owner's typed answers that changed since they were last
+ *     translated into clear rules (model calls outside any transaction);
+ *  2. merge every read document's rules, FAQs and tone in one transaction as
+ *     the system actor, which RLS limits to DRAFT versions and DRAFT cards;
+ *  3. queue embeddings for the cards.
  *
  * Document cards still in draft are replaced wholesale (so a deleted or
- * re-read document drops its old cards); cards the owner has already reviewed
- * are kept and not duplicated.
+ * re-read document drops its old cards); ones the owner removed stay removed.
  */
-export function mergeProfileHandler(db: Db) {
+export function mergeProfileHandler(db: Db, boss?: PgBoss) {
   return businessHandler<BusinessJob>(db, async ({ job, tx }) => {
-    await tx((trx) => merge(trx, job.data.businessId));
+    const { businessId } = job.data;
+    await translatePending(businessId, tx);
+    await tx((trx) => merge(trx, businessId));
+    await boss?.send(QUEUES.embedCards.name, { businessId }, { singletonKey: businessId, startAfter: 2 });
   });
+}
+
+type RunTx = <T>(fn: (trx: Tx) => Promise<T>) => Promise<T>;
+
+/** Translate form answers whose rule wasn't written from their current words. */
+export async function translatePending(businessId: string, tx: RunTx, llm: LlmCall | null = defaultLlm(businessId, tx)) {
+  if (!llm) return 0; // no model: the agent keeps using the owner's own words
+  const work = await tx(async (trx) => {
+    const versionId = await draftVersionId(trx, businessId);
+    const business = await trx.selectFrom("businesses").select("name").where("id", "=", businessId).executeTakeFirstOrThrow();
+    const cards = await trx
+      .selectFrom("protocol_cards")
+      .innerJoin("situations", "situations.key", "protocol_cards.situation_key")
+      .select(["protocol_cards.id", "protocol_cards.owner_words", "situations.situation", "situations.scenario_question", "situations.capture"])
+      .where("protocol_cards.profile_version_id", "=", versionId)
+      .where("protocol_cards.source", "=", "form")
+      .where("protocol_cards.status", "=", "draft")
+      .where((eb) => eb.or([eb("protocol_cards.rule_from", "is", null), eb("protocol_cards.rule_from", "!=", eb.ref("protocol_cards.owner_words"))]))
+      .execute();
+    return { businessName: business.name, cards };
+  });
+  let done = 0;
+  for (const c of work.cards) {
+    let t;
+    try {
+      t = await translateAnswer({ businessName: work.businessName, situation: c.situation, question: c.scenario_question, capture: c.capture, answer: c.owner_words }, llm);
+    } catch (e) {
+      // Model down: the agent keeps the owner's words for now; the next merge tries again.
+      console.warn(`[merge-profile] translation failed, keeping owner's words: ${e instanceof Error ? e.message : e}`);
+      continue;
+    }
+    done++;
+    await tx((trx) =>
+      trx
+        .updateTable("protocol_cards")
+        .set({ rule_summary: t.rule, rule_from: c.owner_words, rule_note: t.unclear, visibility: t.internal ? "internal" : "public", embedding: null, embedding_model: null, updated_at: sql`now()` })
+        .where("id", "=", c.id)
+        // The owner may have reworded it while the model was thinking: leave that for the next run.
+        .where("owner_words", "=", c.owner_words)
+        .execute(),
+    );
+  }
+  return done;
+}
+
+function defaultLlm(businessId: string, tx: RunTx): LlmCall | null {
+  if (!llmAvailable("CHAT")) return null;
+  return async (messages) => {
+    const t0 = Date.now();
+    let error: string | null = null;
+    try {
+      // Room for models that think inline before answering (Gemma 4): a small limit leaves no JSON.
+      // The owner is watching the page, so move to the next provider quickly when one is struggling.
+      return await chat(messages, { profile: "CHAT", temperature: 0, maxTokens: 3000, timeoutMs: 45_000, retries: 1, traceName: "translate-answer" });
+    } catch (e) {
+      error = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      throw e;
+    } finally {
+      await tx((trx) => trx.insertInto("usage_events").values({ business_id: businessId, kind: "model_call", profile: "chat", latency_ms: Date.now() - t0, error }).execute()).catch(() => {});
+    }
+  };
 }
 
 export async function merge(trx: Tx, businessId: string) {

@@ -51,8 +51,7 @@ export default async function BusinessOverview({
       .where("status", "=", "active")
       .orderBy("created_at")
       .executeTakeFirst();
-    const live = await trx.selectFrom("profile_versions").select(["version", "approved_at"]).where("business_id", "=", businessId).where("status", "=", "approved").executeTakeFirst();
-    return { business, progress: await getProgress(trx, businessId), conversations: await count("conversations"), team: await count("memberships"), liveTools, links, channel, live };
+    return { business, progress: await getProgress(trx, businessId), conversations: await count("conversations"), team: await count("memberships"), liveTools, links, channel };
   });
   const p = data.progress;
   const done = doneCount(p);
@@ -115,7 +114,7 @@ export default async function BusinessOverview({
                 : `${data.conversations} conversation${data.conversations === 1 ? "" : "s"} so far.`}
             </p>
             <div className="hero-actions">
-              <Link href={`/b/${businessId}/review`} className="button accent">Review rules<ArrowRight /></Link>
+              <Link href={`${setup}/protocols`} className="button accent">Edit rules<ArrowRight /></Link>
               <Link href={`/b/${businessId}/connections`} className="button secondary">Connections</Link>
             </div>
           </div>
@@ -127,7 +126,7 @@ export default async function BusinessOverview({
             </div>
             <ul className="kv">
               <li><span>WhatsApp</span><span className={data.channel?.display_number ? "mono" : "muted"}>{data.channel?.display_number ?? (data.channel ? "Connected" : "Not connected")}</span></li>
-              <li><span>Rules</span><span>{data.live ? `Version ${data.live.version}${data.live.approved_at ? ` · ${shortDate(data.live.approved_at)}` : ""}` : "Not published"}</span></li>
+              <li><span>Situations covered</span><span>{p.coverage.covered} of {p.coverage.total}</span></li>
               <li><span>Team</span><span>{data.team} member{data.team === 1 ? "" : "s"}</span></li>
             </ul>
           </div>
@@ -152,13 +151,12 @@ export default async function BusinessOverview({
               <span>{p.coverage.covered}/{p.coverage.total}</span>
             </div>
             <div className="stack-sm">
-              {data.live ? <span className="chip chip-ok" style={{ alignSelf: "flex-start" }}>Version {data.live.version} live</span> : <span className="chip chip-warn" style={{ alignSelf: "flex-start" }}>Not published</span>}
-              <p className="small muted">Situations {agent === "Your agent" ? "your agent" : agent} knows how to handle. The rest get handed to you.</p>
+              <p className="small muted">Situations {agent === "Your agent" ? "your agent" : agent} knows how to handle. The rest get handed to you. Changes apply as soon as you save.</p>
             </div>
           </div>
           <div className="row push">
             {p.coverage.missing + p.coverage.partial > 0 && <Link href={`/b/${businessId}/interview`} className="button secondary small-button" style={{ flex: 1 }}>Fill gaps</Link>}
-            <Link href={`/b/${businessId}/review`} className="button small-button" style={{ flex: 1 }}>Review &amp; publish</Link>
+            <Link href={`${setup}/protocols`} className="button small-button" style={{ flex: 1 }}>Edit rules</Link>
           </div>
         </section>
 

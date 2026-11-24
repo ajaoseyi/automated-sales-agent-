@@ -174,7 +174,11 @@ importers:
         specifier: ^3.700.0
         version: 3.1169.0
 
-  packages/whatsapp: {}
+  packages/whatsapp:
+    dependencies:
+      '@sa/storage':
+        specifier: workspace:*
+        version: link:../storage
 
 packages:
 

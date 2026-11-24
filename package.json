@@ -15,7 +15,8 @@
     "db:reset-conversation": "corepack pnpm --filter @sa/db reset-conversation",
     "db:extract-pending": "corepack pnpm --filter @sa/db extract-pending",
     "db:tunnel": "echo ssh -N -L 55432:localhost:5432 USER@VPS_IP",
-    "tunnel:webhook": "node scripts/webhook-tunnel.mjs"
+    "tunnel:webhook": "node scripts/webhook-tunnel.mjs",
+    "deploy:server": "bash scripts/deploy.sh"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

@@ -75,7 +75,11 @@ export function s3Store(cfg: S3Config): BlobStore {
 export function storeFromEnv(env: NodeJS.ProcessEnv = process.env, repoRoot = process.cwd()): BlobStore {
   const driver = env.STORAGE_DRIVER ?? "local";
   if (driver === "local") {
-    if (env.NODE_ENV === "production") throw new Error("STORAGE_DRIVER=local is not allowed in production");
+    // Production refuses local disk unless explicitly opted in: only safe when web
+    // and worker share one host and one persistent directory (the single VPS setup).
+    if (env.NODE_ENV === "production" && !(env.STORAGE_LOCAL_IN_PRODUCTION === "true" && env.STORAGE_LOCAL_DIR)) {
+      throw new Error("STORAGE_DRIVER=local is not allowed in production (set STORAGE_LOCAL_IN_PRODUCTION=true and STORAGE_LOCAL_DIR on a single-host deploy)");
+    }
     return localStore(env.STORAGE_LOCAL_DIR ?? join(repoRoot, ".data", "storage"));
   }
   if (driver === "s3") {

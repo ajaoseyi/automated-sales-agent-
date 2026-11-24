@@ -28,7 +28,21 @@ describe("echoes + alert text", () => {
     const a = buildAlert({ businessName: "Kemi's Closet", customerName: "Ada", customerId: "2348031234567", sandbox: false, lastMessage: "I want to talk to a person", reason: "customer asked for a human" });
     expect(a.text).toContain("Ada (+234 ••• 4567)");
     expect(a.text).not.toContain("8031234567");
-    expect(a.text).toContain("Reply to them from the business WhatsApp");
+    expect(a.text).toContain("Reply to them from the inbox on the dashboard.");
+  });
+
+  it("links straight to the chat in the inbox, and mentions the phone only for shared numbers", () => {
+    const prev = process.env.APP_URL;
+    process.env.APP_URL = "https://app.example.ng/";
+    try {
+      const base = { businessName: "B", customerName: null, customerId: "2348031234567", sandbox: false, lastMessage: null, reason: "r", businessId: "biz-1", conversationId: "conv-1" };
+      expect(buildAlert(base).text).toContain("Open the chat: https://app.example.ng/b/biz-1/inbox/conv-1");
+      expect(buildAlert(base).text).not.toContain("WhatsApp Business app");
+      expect(buildAlert({ ...base, coexistence: true }).text).toContain("or the WhatsApp Business app");
+    } finally {
+      if (prev === undefined) delete process.env.APP_URL;
+      else process.env.APP_URL = prev;
+    }
   });
 });
 

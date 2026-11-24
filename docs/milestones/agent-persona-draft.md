@@ -1,8 +1,10 @@
-# Sales agent persona: DRAFT (not in production)
+# Sales agent persona (signed off, in production)
 
-Status: **draft for review**. Nothing here is wired into `apps/worker/src/agent/prompt.ts` yet.
-Once we both sign off, the "Prompt text" section becomes a constant in `prompt.ts`
-and replaces the current opening lines and the free-form `Tone of voice` line.
+Status: **signed off 2026-11-24**. The "Prompt text" section is now `personaPrompt()` in
+`apps/worker/src/agent/prompt.ts`. It replaced the old opening lines and the free-form
+`Tone of voice` line. The owner's tone now only feeds `formalityLine()`, which adds the
+formal or casual line. Changes to the persona still need review here first, and then
+go into `prompt.ts`.
 
 ## Decisions
 

@@ -1,6 +1,8 @@
 import { canEdit, requireMember, tenant } from "@/lib/session";
 import { connectServer, deleteConnection, refreshServer, setConnectionActive, setToolEnabled, setToolPurpose } from "./actions";
 import { ConnectForm } from "./ConnectForm";
+import { WhatsAppConnect } from "./WhatsAppConnect";
+import { disconnectChannel, finishWhatsAppSignup, setChannelActive } from "./whatsapp-actions";
 import { Chat, LinkIcon } from "@/components/icons";
 import { BRAND } from "@/lib/brand";
 
@@ -36,7 +38,7 @@ export default async function ConnectionsPage({ params }: { params: Promise<{ bu
       .execute();
     const channels = await trx
       .selectFrom("channel_accounts")
-      .select(["id", "display_number", "label", "mode", "status", "updated_at"])
+      .select(["id", "display_number", "verified_name", "label", "mode", "status", "connected_via", "last_error", "updated_at"])
       .where("business_id", "=", businessId)
       .orderBy("created_at")
       .execute();
@@ -46,6 +48,12 @@ export default async function ConnectionsPage({ params }: { params: Promise<{ bu
   const identity = (data.business.identity ?? {}) as Record<string, unknown>;
   const agent = typeof identity.agent_name === "string" && identity.agent_name.trim() ? identity.agent_name.trim() : "your agent";
   const Agent = agent === "your agent" ? "Your agent" : agent;
+  // Self-serve signup needs the Meta app id and an Embedded Signup configuration (see docs/playbooks/whatsapp-onboarding.md).
+  const signup =
+    process.env.WHATSAPP_APP_ID && process.env.WHATSAPP_ES_CONFIG_ID
+      ? { appId: process.env.WHATSAPP_APP_ID, configId: process.env.WHATSAPP_ES_CONFIG_ID, graphVersion: process.env.WHATSAPP_GRAPH_VERSION || "v23.0" }
+      : null;
+  const connected = data.channels.filter((c) => c.status !== "disconnected");
 
   return (
     <main className="shell">
@@ -56,7 +64,7 @@ export default async function ConnectionsPage({ params }: { params: Promise<{ bu
 
       <section className="stack" aria-labelledby="ch-h">
         <p className="eyebrow" id="ch-h">Channels</p>
-        {data.channels.length === 0 ? (
+        {connected.length === 0 && (
           <div className="card inline">
             <span className="icon-tile lg ok" aria-hidden><Chat /></span>
             <div className="stack-sm" style={{ flex: "1 1 300px", gap: 4 }}>
@@ -64,28 +72,73 @@ export default async function ConnectionsPage({ params }: { params: Promise<{ bu
               <span className="small muted">No WhatsApp number connected yet. Until then, try {agent} with a test chat link from the overview.</span>
             </div>
           </div>
-        ) : (
-          data.channels.map((c) => {
-            const live = c.status === "active";
-            return (
-              <div className="card conn" key={c.id}>
-                <div className="conn-top">
-                  <span className="icon-tile lg ok" aria-hidden><Chat /></span>
-                  <div>
-                    <div className="row" style={{ gap: 8 }}>
-                      <h2>WhatsApp</h2>
-                      <span className={`chip ${!live ? "" : c.mode === "test" ? "chip-warn" : "chip-ok"}`}>{!live ? "Paused" : c.mode === "test" ? "Test mode" : "Live"}</span>
-                    </div>
-                    <span style={{ fontSize: 15 }}>{c.display_number ? <span className="mono">{c.display_number}</span> : "Number pending"}{c.label ? ` · ${c.label}` : ""}</span>
+        )}
+        {data.channels.map((c) => {
+          const live = c.status === "active";
+          const gone = c.status === "disconnected";
+          return (
+            <div className="card conn" key={c.id}>
+              <div className="conn-top">
+                <span className="icon-tile lg ok" aria-hidden><Chat /></span>
+                <div style={{ flex: "1 1 220px" }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <h2>WhatsApp</h2>
+                    <span className={`chip ${gone || !live ? "" : c.mode === "test" ? "chip-warn" : "chip-ok"}`}>
+                      {gone ? "Disconnected" : !live ? "Paused" : c.mode === "test" ? "Test mode" : "Live"}
+                    </span>
                   </div>
+                  <span style={{ fontSize: 15 }}>
+                    {c.display_number ? <span className="mono">{c.display_number}</span> : "Number pending"}
+                    {c.verified_name ? ` · ${c.verified_name}` : ""}
+                    {c.label ? ` · ${c.label}` : ""}
+                  </span>
                 </div>
-                <dl className="conn-facts">
-                  <div><dt>How it works</dt><dd>{MODE_LABEL[c.mode] ?? c.mode}</dd></div>
-                  <div><dt>Last changed</dt><dd>{when(c.updated_at)}</dd></div>
-                </dl>
+                {editor && !gone && (
+                  <div className="row" style={{ gap: 8 }}>
+                    <form action={setChannelActive.bind(null, businessId, c.id, !live)}>
+                      <button type="submit" className="secondary small-button">{live ? "Pause" : "Resume"}</button>
+                    </form>
+                    <form action={disconnectChannel.bind(null, businessId, c.id)}>
+                      <button type="submit" className="danger-text small-button">Disconnect</button>
+                    </form>
+                  </div>
+                )}
               </div>
-            );
-          })
+              <dl className="conn-facts">
+                <div><dt>How it works</dt><dd>{MODE_LABEL[c.mode] ?? c.mode}</dd></div>
+                <div><dt>Connected</dt><dd>{c.connected_via === "embedded_signup" ? "From this dashboard" : "By the support team"}</dd></div>
+                <div><dt>Last changed</dt><dd>{when(c.updated_at)}</dd></div>
+              </dl>
+              {(c.last_error || !live) && (
+                <div className="conn-body">
+                  {!live && !gone && <p className="small muted">Paused: {agent} ignores new messages on this number until you resume it.</p>}
+                  {gone && <p className="small muted">{agent} no longer receives this number&apos;s messages. Connect it again below to bring it back.</p>}
+                  {c.last_error && <p className="notice danger" role="alert">{c.last_error}</p>}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {editor ? (
+          signup ? (
+            <div className="card">
+              <div className="card-head">
+                <div>
+                  <h2>{connected.length ? "Connect another number" : "Connect your WhatsApp number"}</h2>
+                  <p>
+                    Sign in with the Facebook account that manages your business, pick or create your WhatsApp Business Account, and choose the number.
+                    {` ${Agent}`} starts answering as soon as it&apos;s connected.
+                  </p>
+                </div>
+              </div>
+              <WhatsAppConnect {...signup} action={finishWhatsAppSignup.bind(null, businessId)} />
+            </div>
+          ) : (
+            <p className="small muted">Connecting a number from here isn&apos;t switched on yet. Contact support to link your WhatsApp number.</p>
+          )
+        ) : (
+          <p className="small muted">Only the owner or an admin can connect a WhatsApp number.</p>
         )}
       </section>
 

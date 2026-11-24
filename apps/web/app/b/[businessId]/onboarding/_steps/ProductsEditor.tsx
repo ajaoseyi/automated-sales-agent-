@@ -1,22 +1,44 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EditableTable, type Column } from "@/components/EditableTable";
 import { FileText } from "@/components/icons";
+import { ProductPhotoCell, useProductPhotos, MAX_PHOTO_MB } from "./ProductPhotos";
 import { importProductsCsv, PRODUCTS_CSV_TEMPLATE, type CsvImport, type ProductDraft } from "@/lib/csv";
 
 export type ProductRow = ProductDraft & { id?: string };
 
 const COLUMNS: Column<ProductRow>[] = [
-  { key: "name", label: "Product", placeholder: "e.g. Ankara Wrap Dress", width: "24%", required: true, strong: true },
-  { key: "variant", label: "Variants / sizes", placeholder: "S / M / L", width: "16%" },
-  { key: "price", label: "Price", type: "money", placeholder: "28500", width: "15%", required: true },
-  { key: "in_stock", label: "In stock", type: "checkbox", width: "9%" },
+  { key: "name", label: "Product", placeholder: "e.g. Ankara Wrap Dress", width: "20%", required: true, strong: true },
+  { key: "variant", label: "Variants / sizes", placeholder: "S / M / L", width: "13%" },
+  { key: "price", label: "Price", type: "money", placeholder: "28500", width: "14%", required: true },
+  { key: "in_stock", label: "In stock", type: "checkbox", width: "8%" },
   { key: "description", label: "Description", type: "textarea", placeholder: "What the customer should know" },
 ];
 
 const blank = (): ProductRow => ({ name: "", variant: "", price: "", in_stock: true, description: "" });
 
-export function ProductsEditor({ initial, readOnly, agent }: { initial: ProductRow[]; readOnly: boolean; agent: string }) {
+export function ProductsEditor({
+  initial,
+  readOnly,
+  agent,
+  businessId,
+  images,
+  justAdded = 0,
+}: {
+  initial: ProductRow[];
+  readOnly: boolean;
+  agent: string;
+  businessId: string;
+  /** Saved photo ids per product id; refreshed from the server after each upload. */
+  images: Record<string, string[]>;
+  /** > 0 when a save just added products and sent the owner back here to add their photos. */
+  justAdded?: number;
+}) {
+  const photos = useProductPhotos(businessId);
+  const cardRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (justAdded > 0) cardRef.current?.scrollIntoView({ block: "start" });
+  }, [justAdded]);
   const [rows, setRows] = useState<ProductRow[]>(initial.length ? initial : readOnly ? [] : [blank()]);
   const [preview, setPreview] = useState<(CsvImport & { file: string }) | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -41,6 +63,7 @@ export function ProductsEditor({ initial, readOnly, agent }: { initial: ProductR
   const templateHref = "data:text/csv;charset=utf-8," + encodeURIComponent(PRODUCTS_CSV_TEMPLATE);
 
   const count = rows.filter((r) => r.name.trim()).length;
+  const withoutPhotos = rows.filter((r) => r.id && !images[r.id]?.length).length;
 
   return (
     <>
@@ -103,12 +126,44 @@ export function ProductsEditor({ initial, readOnly, agent }: { initial: ProductR
         </div>
       )}
 
-      <section className="card">
+      <section ref={cardRef} className="card products-card">
+        {justAdded > 0 && (
+          <p className="notice ok" role="status">
+            Saved {justAdded} new product{justAdded === 1 ? "" : "s"}. Add photos in the table so {agent} can show them to customers, then continue to Delivery.
+          </p>
+        )}
         <div className="card-head">
-          <div><h2>Your products</h2><p>{agent} only quotes prices from this list, never guesses.</p></div>
-          <span className="chip chip-info">{count} product{count === 1 ? "" : "s"}</span>
+          <div>
+            <h2>Your products</h2>
+            <p>{agent} only quotes prices from this list, never guesses. Photos are sent on WhatsApp when a customer asks to see a product (JPG or PNG, up to {MAX_PHOTO_MB} MB each).</p>
+          </div>
+          <span className="row" style={{ gap: 8 }}>
+            <span className="chip chip-info">{count} product{count === 1 ? "" : "s"}</span>
+            {withoutPhotos > 0 && <span className="chip chip-warn">{withoutPhotos} without photos</span>}
+          </span>
         </div>
-        <EditableTable columns={COLUMNS} rows={rows} onChange={setRows} newRow={blank} addLabel="Add product" emptyText="No products yet." readOnly={readOnly} />
+        {photos.busy && <p className="small muted" role="status" aria-live="polite">{photos.busy}</p>}
+        {photos.errors.length > 0 && (
+          <ul className="error small error-list" role="alert">
+            {photos.errors.map((e, i) => <li key={i}>{e}</li>)}
+          </ul>
+        )}
+        <EditableTable
+          columns={COLUMNS}
+          rows={rows}
+          onChange={setRows}
+          newRow={blank}
+          addLabel="Add product"
+          emptyText="No products yet."
+          readOnly={readOnly}
+          extra={{
+            label: "Photos",
+            width: "17%",
+            render: (r) => (
+              <ProductPhotoCell businessId={businessId} productId={r.id} name={r.name} imageIds={r.id ? images[r.id] ?? [] : []} readOnly={readOnly} photos={photos} />
+            ),
+          }}
+        />
       </section>
     </>
   );

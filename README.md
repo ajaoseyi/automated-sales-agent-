@@ -80,10 +80,42 @@ Prerequisites: Node 22+ and corepack (it ships with Node). `pnpm` here means
   by itself if the connection drops) next to
   `next dev`. Only `/api/whatsapp/*` and `/api/health` are public; everything
   else returns 404 (rerun the script with `SA_PUBLIC_PATHS=all` for production).
-- Link a number to a business:
+- Businesses connect their own number from **Connections → Connect your WhatsApp
+  number** (Meta Embedded Signup; each number gets its own sealed token). One-time
+  Meta setup, the owner's steps and troubleshooting:
+  [docs/playbooks/whatsapp-onboarding.md](docs/playbooks/whatsapp-onboarding.md).
+  Nigerian numbers must use *Agent only*: Meta doesn't offer coexistence there.
+- Link a number by hand (Meta test number, support cases):
   `corepack pnpm db:link-whatsapp --business Carlot --phone-number-id <id> --mode test`
-- Env: `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`
+- Env: `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`,
+  plus `WHATSAPP_APP_ID` and `WHATSAPP_ES_CONFIG_ID` for self-serve signup
   (see `.env.example`). The worker sends the replies, so run it too.
+
+## Running on the VPS
+
+The web app and the worker run on the VPS as systemd services, so the agent
+keeps answering with no laptop online. They restart after crashes and reboots.
+
+- Dashboard: `https://sales.57-129-139-194.sslip.io` (nginx serves all paths).
+- Services: `sales-agent-web` (Next.js on `127.0.0.1:3200`) and
+  `sales-agent-worker`, both running as user `salesagent`, with 480 MB memory caps.
+  Logs: `sudo journalctl -u sales-agent-worker -f`.
+- Config: `/etc/sales-agent/app.env` (generated from `.env.local`; edit it there,
+  then `sudo systemctl restart sales-agent-web sales-agent-worker`).
+- Uploads: `STORAGE_DRIVER=local` under `/var/lib/sales-agent/storage`, allowed
+  in production by `STORAGE_LOCAL_IN_PRODUCTION=true` because web and worker
+  share the host. These files are not backed up yet.
+- **Deploy:** `corepack pnpm deploy:server` builds on the laptop (the box is too
+  small to build Next.js), uploads, switches `/opt/sales-agent/current` and
+  rolls back if `/api/health` fails. It ships the working tree, uncommitted
+  changes included. Migrations still run from the laptop (`pnpm db:migrate`
+  through the DB tunnel) **before** a deploy that needs them.
+- One-time server setup: `infra/server/30-app-services.sh`.
+- The server uses `salesagent_dev`, the same database as local development. While
+  the server worker runs, don't run `pnpm --filter @sa/worker dev` or
+  `pnpm tunnel:webhook` locally: a local worker takes jobs from the server's queue,
+  and the tunnel can't get port 3200. To work locally on the worker, first run
+  `sudo systemctl stop sales-agent-worker` on the VPS (and `start` it again afterwards).
 
 ## Stubbed security items (TODO)
 

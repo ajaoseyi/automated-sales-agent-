@@ -4,10 +4,19 @@ import { notFound, redirect } from "next/navigation";
 import { withTenant, withUser, type MemberRole, type Tx } from "@sa/db";
 import { getAuth } from "./auth";
 import { getDb } from "./db";
+import { DbUnavailableError, isDbUnreachable } from "./db-errors";
 
 export async function getUser() {
-  const session = await getAuth().api.getSession({ headers: await headers() });
-  return session?.user ?? null;
+  const h = await headers();
+  try {
+    const session = await getAuth().api.getSession({ headers: h });
+    return session?.user ?? null;
+  } catch (e) {
+    // Every signed-in page hits the DB here first, so this is the one place to
+    // turn "Postgres unreachable" into an error the boundary can render.
+    if (isDbUnreachable(e)) throw new DbUnavailableError();
+    throw e;
+  }
 }
 
 export async function requireUser() {
