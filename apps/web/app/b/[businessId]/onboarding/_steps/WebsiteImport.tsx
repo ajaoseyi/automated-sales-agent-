@@ -1,6 +1,7 @@
 "use client";
-import { useRef, useState, useTransition } from "react";
-import { SITE_FIELDS, type SiteField, type SiteFields } from "@/lib/website";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { NEW_BUSINESS_SITE_KEY, NEW_BUSINESS_SITE_TTL_MS, SITE_FIELDS, siteHref, type SiteField, type SiteFields } from "@/lib/website";
+import type { SiteImport } from "@/lib/website-import";
 import { previewWebsite } from "../actions";
 
 const LABEL: Record<SiteField, string> = {
@@ -32,6 +33,9 @@ function setValue(el: Input, value: string) {
  * drops what it found into the empty fields of the surrounding form; fields the
  * owner already wrote are kept unless they choose to replace them. Nothing is
  * saved until the form is.
+ *
+ * A site already read on "Create your business" (same address, this tab) is
+ * applied on first load instead of being read again.
  */
 export function WebsiteImport(props: { businessId: string; initial: string; agent: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -45,30 +49,53 @@ export function WebsiteImport(props: { businessId: string; initial: string; agen
     return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
   };
 
+  const apply = (result: SiteImport) => {
+    const { fields, pages, via, website } = result;
+    setUrl(website);
+    const filled: SiteField[] = [];
+    const kept: SiteField[] = [];
+    for (const key of SITE_FIELDS) {
+      const value = fields[key];
+      const el = field(key);
+      if (!value || !el) continue;
+      if (el.value.trim() && el.value.trim() !== value) kept.push(key);
+      else if (!el.value.trim()) {
+        setValue(el, value);
+        filled.push(key);
+      }
+    }
+    if (!filled.length && !kept.length) return setError("We read the site but couldn't find details to fill in. Fill the form in by hand.");
+    setDone({ filled, kept, fields, pages: pages.length, via });
+    field(filled[0] ?? kept[0]!)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
   const run = () =>
     start(async () => {
       setError(undefined);
       setDone(undefined);
       const r = await previewWebsite(props.businessId, url);
       if (r.error || !r.result) return setError(r.error ?? "Couldn't read that website.");
-      const { fields, pages, via, website } = r.result;
-      setUrl(website);
-      const filled: SiteField[] = [];
-      const kept: SiteField[] = [];
-      for (const key of SITE_FIELDS) {
-        const value = fields[key];
-        const el = field(key);
-        if (!value || !el) continue;
-        if (el.value.trim() && el.value.trim() !== value) kept.push(key);
-        else if (!el.value.trim()) {
-          setValue(el, value);
-          filled.push(key);
-        }
-      }
-      if (!filled.length && !kept.length) return setError("We read the site but couldn't find details to fill in. Fill the form in by hand.");
-      setDone({ filled, kept, fields, pages: pages.length, via });
-      field(filled[0] ?? kept[0]!)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      apply(r.result);
     });
+
+  // Hand-off from "Create your business": use it once, then forget it.
+  useEffect(() => {
+    let saved: (SiteImport & { at?: number }) | undefined;
+    try {
+      const raw = sessionStorage.getItem(NEW_BUSINESS_SITE_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(NEW_BUSINESS_SITE_KEY);
+      saved = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const initial = siteHref(props.initial);
+    if (!saved?.fields || !initial || siteHref(saved.website) !== initial) return;
+    if (!saved.at || Date.now() - saved.at > NEW_BUSINESS_SITE_TTL_MS) return;
+    apply(saved);
+    // Runs once on mount; apply only touches the form and local state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const replaceKept = () => {
     if (!done) return;

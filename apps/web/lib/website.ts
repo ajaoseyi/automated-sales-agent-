@@ -181,3 +181,21 @@ export function fieldsWithoutAi(home: PageFacts, text: string): SiteFields {
   const name = home.siteName ?? home.title?.split(/\s[|\-–—:·]\s/)[0];
   return cleanSiteFields({ name, about: home.description, instagram: home.instagram, cac_number: findCac(text) });
 }
+
+/** The site's address in one standard form, or undefined if it isn't a web address. */
+export function siteHref(raw: string | null | undefined): string | undefined {
+  if (!raw?.trim()) return undefined;
+  try {
+    return normalizeSiteUrl(raw).href;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * sessionStorage key for a website read on "Create your business", handed to
+ * the Basics step so the site isn't read twice.
+ */
+export const NEW_BUSINESS_SITE_KEY = "sa:new-business-site";
+/** How long that hand-off stays usable. */
+export const NEW_BUSINESS_SITE_TTL_MS = 60 * 60 * 1000;

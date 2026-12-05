@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanSiteFields, fieldsWithoutAi, findCac, htmlToText, normalizeSiteUrl, pageFacts, pickPages } from "../lib/website";
+import { cleanSiteFields, fieldsWithoutAi, findCac, htmlToText, normalizeSiteUrl, pageFacts, pickPages, siteHref } from "../lib/website";
 
 const HOME = new URL("https://www.kemis.ng/");
 const HTML = `<!doctype html><html><head><title>Kemi's Closet | Lagos fashion</title>
@@ -62,5 +62,17 @@ describe("fieldsWithoutAi", () => {
       instagram: "@kemiscloset",
       cac_number: "RC-1234567",
     });
+  });
+});
+
+describe("siteHref", () => {
+  it("gives the same address however it was typed", () => {
+    expect(siteHref("shop.ng")).toBe("https://shop.ng/");
+    expect(siteHref(" https://shop.ng/#top ")).toBe("https://shop.ng/");
+  });
+  it("is undefined for blanks and non-addresses", () => {
+    expect(siteHref("")).toBeUndefined();
+    expect(siteHref(undefined)).toBeUndefined();
+    expect(siteHref("not a site")).toBeUndefined();
   });
 });

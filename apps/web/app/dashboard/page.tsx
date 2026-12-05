@@ -4,6 +4,7 @@ import { createBusinessAction } from "./actions";
 import { TopBar } from "@/components/TopBar";
 import { ArrowRight } from "@/components/icons";
 import { CategoryField } from "./CategoryField";
+import { WebsiteStart } from "./WebsiteStart";
 import { BRAND } from "@/lib/brand";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +32,7 @@ export default async function Dashboard() {
           <p>You can add more businesses later and invite your team.</p>
         </div>
       </div>
+      <WebsiteStart />
       <div className="field">
         <label htmlFor="name">Business name <span className="req" aria-hidden>*</span></label>
         <input id="name" name="name" required minLength={2} maxLength={120} />
