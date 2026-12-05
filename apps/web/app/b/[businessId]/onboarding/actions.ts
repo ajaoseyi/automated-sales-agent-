@@ -434,7 +434,7 @@ export async function finishOnboarding(businessId: string, _prev: ActionState, _
     "review",
     async (trx) => {
       const p = await getProgress(trx, businessId);
-      if (!p.canFinish) throw new UserError("Finish the required steps first (basics, products, delivery and handoff).");
+      if (!p.canFinish) throw new UserError("Finish the required steps first (basics, delivery and handoff).");
       await trx.updateTable("businesses").set({ onboarding_completed_at: sql`now()`, updated_at: sql`now()` }).where("id", "=", businessId).execute();
     },
     `/b/${businessId}?onboarded=1`,

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { doneCount, firstOpenStep, getProgress, STEPS, TOTAL_REQUIRED } from "@/lib/onboarding";
+import { doneCount, firstOpenStep, getProgress, requiredLeft, STEPS, TOTAL_REQUIRED } from "@/lib/onboarding";
 import { canEdit, requireMember, tenant } from "@/lib/session";
 import { ArrowRight, LinkIcon } from "@/components/icons";
 import { TestLinks } from "./TestLinks";
@@ -60,7 +60,7 @@ export default async function BusinessOverview({
   const agent = typeof identity.agent_name === "string" && identity.agent_name.trim() ? identity.agent_name.trim() : "Your agent";
   const next = firstOpenStep(p);
   const nextLabel = STEPS.find((s) => s.key === next)!.label;
-  const remaining = TOTAL_REQUIRED - done;
+  const remaining = requiredLeft(p);
   const steps = STEPS.filter((s) => s.key !== "review") as { key: Exclude<(typeof STEPS)[number]["key"], "review">; label: string }[];
   const covPct = p.coverage.total ? Math.round((p.coverage.covered / p.coverage.total) * 100) : 0;
   const editor = canEdit(role);

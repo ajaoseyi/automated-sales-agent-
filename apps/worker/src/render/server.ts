@@ -152,8 +152,9 @@ async function render(target: string, proxyPort: number): Promise<string> {
         if (failed) return reject(new RenderError(failed));
         const html = Buffer.concat(chunks).toString("utf8");
         if (code !== 0 && !html) return reject(new RenderError(`Chrome exited with code ${code}.`));
-        // Chrome's own "This site can't be reached" page (also what a blocked address gets).
-        if (/id="main-frame-error"|class="neterror/.test(html)) return reject(new RenderError("Couldn't load that page."));
+        // Chrome's own "This site can't be reached" page, or nothing at all (newer
+        // Chrome): what an unreachable or blocked address gets.
+        if (!html.trim() || /id="main-frame-error"|class="neterror/.test(html)) return reject(new RenderError("Couldn't load that page."));
         resolve(html);
       });
     });

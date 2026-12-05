@@ -5,7 +5,8 @@ import { StepForm } from "@/components/StepForm";
 import { coverageCounts } from "@sa/db";
 import { koboToNairaInput } from "@/lib/money";
 import { loadDraftProfile } from "@/lib/profile";
-import { getProgress, isStep, MIN_PROTOCOL_ANSWERS, nextStep, prevStep, STEPS, TOTAL_REQUIRED, doneCount, type Progress, type StepKey } from "@/lib/onboarding";
+import { getProgress, isRequired, isStep, MIN_PROTOCOL_ANSWERS, nextStep, prevStep, requiredLeft, STEPS, TOTAL_REQUIRED, doneCount, type Progress, type StepKey } from "@/lib/onboarding";
+import { McpConnections, loadMcp } from "../../connections/McpConnections";
 import { canEdit, requireMember, tenant } from "@/lib/session";
 import { finishOnboarding, saveBasics, saveHandoff, saveProducts, saveProtocols, saveZones } from "../actions";
 import { DocumentsPanel } from "../_steps/DocumentsPanel";
@@ -21,14 +22,14 @@ export const dynamic = "force-dynamic";
 
 const INTRO: Record<StepKey, (agent: string) => string> = {
   basics: () => "Tell your sales agent who you are. Customers see this when they ask about the business.",
-  products: (a) => `What you sell and for how much. ${a} only quotes prices from this list.`,
+  products: (a) => `What you sell and for how much. ${a} only quotes prices from this list or from a system you connect. Optional: you can add products later.`,
   delivery: (a) => `Where you deliver and what it costs, so ${a} can give customers a full total.`,
   protocols: () => "How you handle common situations. Optional, but every answer means fewer chats handed back to you.",
   handoff: (a) => `When ${a} should stop and hand the chat to a person, and who to alert.`,
   review: (a) => `Check everything is in place before ${a} goes live.`,
 };
 
-const SUB_TODO: Partial<Record<StepKey, string>> = { protocols: "Optional", review: "Before going live" };
+const SUB_TODO: Partial<Record<StepKey, string>> = { products: "Optional", protocols: "Optional", review: "Before going live" };
 
 export default async function OnboardingStep({
   params,
@@ -110,15 +111,33 @@ export default async function OnboardingStep({
     }
 
     case "products": {
-      const { rows, images } = await tenant(businessId, async (trx) => ({
+      const { rows, images, mcp } = await tenant(businessId, async (trx) => ({
         rows: await trx.selectFrom("products").select(["id", "name", "variant", "price_kobo", "in_stock", "description"]).orderBy("created_at").orderBy("name").execute(),
         images: await trx.selectFrom("product_images").select(["id", "product_id"]).orderBy("position").orderBy("created_at").execute(),
+        mcp: await loadMcp(trx),
       }));
       // Set by saveProducts when the save added products: come back here so
       // photos can be attached before moving on.
       const added = Number(photos) || 0;
       const photoStage = added > 0 && !readOnly && rows.length > 0;
       body = (
+        <div className="stack-lg">
+        {/* Its own forms, so it sits outside the step form (forms can't nest). */}
+        <details className="card" open={mcp.connections.length > 0}>
+          <summary className="card-head" style={{ cursor: "pointer" }}>
+            <div>
+              <h2>Connect your product or order system</h2>
+              <p>
+                {mcp.connections.length
+                  ? `${mcp.connections.length} connected. Turn on the tools ${Agent} may use.`
+                  : `Optional. If your products already live in another system, connect it through MCP so ${Agent} checks stock and prices there. Then the table below can stay empty.`}
+              </p>
+            </div>
+          </summary>
+          <div className="stack">
+            <McpConnections businessId={businessId} editor={!readOnly} connections={mcp.connections} tools={mcp.tools} />
+          </div>
+        </details>
         <StepForm action={saveProducts.bind(null, businessId)} {...formProps}>
           <ProductsEditor
             // Remount when the saved set changes so new rows pick up their ids;
@@ -132,6 +151,7 @@ export default async function OnboardingStep({
             initial={rows.map((p) => ({ id: p.id, name: p.name, variant: p.variant ?? "", price: koboToNairaInput(p.price_kobo), in_stock: p.in_stock, description: p.description ?? "" }))}
           />
         </StepForm>
+        </div>
       );
       break;
     }
@@ -355,19 +375,19 @@ function Review(props: { businessId: string; agent: string; progress: Progress; 
   const { progress: p, businessId, agent } = props;
   const base = `/b/${businessId}/onboarding`;
   const done = doneCount(p);
-  const required = [p.done.basics, p.done.products, p.done.delivery, p.done.handoff].filter(Boolean).length;
+  const left = requiredLeft(p);
   const items: { key: StepKey; label: string; ok: boolean; detail: string; required: boolean }[] = [
-    { key: "basics", label: "Business basics", ok: p.done.basics, detail: p.done.basics ? "About, mission and agent name set" : "Add about, mission and agent name", required: true },
-    { key: "products", label: "Products & prices", ok: p.done.products, detail: `${p.counts.products} product${p.counts.products === 1 ? "" : "s"}`, required: true },
-    { key: "delivery", label: "Delivery", ok: p.done.delivery, detail: `${p.counts.zones} area${p.counts.zones === 1 ? "" : "s"}`, required: true },
+    { key: "basics", label: "Business basics", ok: p.done.basics, detail: p.done.basics ? "About, mission and agent name set" : "Add about, mission and agent name", required: isRequired("basics") },
+    { key: "products", label: "Products & prices", ok: p.done.products, detail: `${p.counts.products} product${p.counts.products === 1 ? "" : "s"}${p.counts.systems ? ` · ${p.counts.systems} system${p.counts.systems === 1 ? "" : "s"} connected` : ""}`, required: isRequired("products") },
+    { key: "delivery", label: "Delivery", ok: p.done.delivery, detail: `${p.counts.zones} area${p.counts.zones === 1 ? "" : "s"}`, required: isRequired("delivery") },
     {
       key: "protocols",
       label: "Protocols & documents",
       ok: p.done.protocols,
       detail: `${p.coverage.covered} of ${p.coverage.total} situations${p.coverage.partial ? `, ${p.coverage.partial} to confirm` : ""} · ${p.counts.documents} document${p.counts.documents === 1 ? "" : "s"}${p.coverage.reading ? ` (${p.coverage.reading} still being read)` : ""}`,
-      required: false,
+      required: isRequired("protocols"),
     },
-    { key: "handoff", label: "Handoff", ok: p.done.handoff, detail: p.done.handoff ? "Alert contact set" : "Add who gets alerted", required: true },
+    { key: "handoff", label: "Handoff", ok: p.done.handoff, detail: p.done.handoff ? "Alert contact set" : "Add who gets alerted", required: isRequired("handoff") },
   ];
   return (
     <StepForm action={finishOnboarding.bind(null, businessId)} readOnly={props.readOnly} canSubmit={p.canFinish} backHref={props.backHref} nextHref={`/b/${businessId}`} submitLabel={props.completed ? "Save" : "Finish setup"} accent>
@@ -376,10 +396,10 @@ function Review(props: { businessId: string; agent: string; progress: Progress; 
           <span>{done}/{TOTAL_REQUIRED}</span>
         </div>
         <div className="hero-body">
-          <strong className="hero-title">{p.canFinish ? `${agent} is ready to sell.` : `${4 - required} required step${4 - required === 1 ? "" : "s"} to go.`}</strong>
+          <strong className="hero-title">{p.canFinish ? `${agent} is ready to sell.` : `${left} required step${left === 1 ? "" : "s"} to go.`}</strong>
           <span className="hero-muted">
             {p.canFinish
-              ? p.done.protocols ? "Every step is done. You can come back and change anything later." : "Every required step is done. Answering more situations means fewer chats handed back to you."
+              ? done === TOTAL_REQUIRED ? "Every step is done. You can come back and change anything later." : !p.done.products ? `Every required step is done. Add products or connect a system so ${agent} can quote prices; until then it hands price questions to you.` : "Every required step is done. Answering more situations means fewer chats handed back to you."
               : "Complete the steps marked ! below to finish setup."}
           </span>
         </div>

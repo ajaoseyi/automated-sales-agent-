@@ -83,7 +83,7 @@ export async function connectServer(businessId: string, _prev: ConnectState, fd:
     console.error("[connections] save failed:", e instanceof Error ? e.message : e);
     return { error: "Couldn't save the connection. Please try again." };
   }
-  revalidatePath(`/b/${businessId}/connections`);
+  revalidatePath(`/b/${businessId}`, "layout"); // Connections and the Products step
   const readOnly = d.tools.filter((t) => t.readOnly).length;
   return { ok: `Connected. Found ${d.tools.length} tool${d.tools.length === 1 ? "" : "s"} (${readOnly} read-only). Turn on the ones the agent may use.` };
 }
@@ -107,7 +107,7 @@ export async function refreshServer(businessId: string, connectionId: string): P
     if (d) await saveDiscovery(trx, businessId, conn.id, d);
     else await trx.updateTable("mcp_connections").set({ last_checked_at: sql`now()`, last_error: error, updated_at: sql`now()` }).where("id", "=", conn.id).execute();
   });
-  revalidatePath(`/b/${businessId}/connections`);
+  revalidatePath(`/b/${businessId}`, "layout"); // Connections and the Products step
 }
 
 /** Turn a tool on (approving its current definition) or off. Only read-only tools can be turned on for now. */
@@ -126,7 +126,7 @@ export async function setToolEnabled(businessId: string, toolId: string, enabled
       .where("read_only", "=", true)
       .execute();
   });
-  revalidatePath(`/b/${businessId}/connections`);
+  revalidatePath(`/b/${businessId}`, "layout"); // Connections and the Products step
 }
 
 const Purpose = z.enum(["lookup", "checkout", "payment_status"]);
@@ -142,7 +142,7 @@ export async function setToolPurpose(businessId: string, toolId: string, fd: For
   Id.parse(toolId);
   const purpose = Purpose.parse(fd.get("purpose"));
   await tenant(businessId, (trx) => trx.updateTable("mcp_tools").set({ purpose, updated_at: sql`now()` }).where("id", "=", toolId).execute());
-  revalidatePath(`/b/${businessId}/connections`);
+  revalidatePath(`/b/${businessId}`, "layout"); // Connections and the Products step
 }
 
 export async function setConnectionActive(businessId: string, connectionId: string, active: boolean): Promise<void> {
@@ -151,12 +151,12 @@ export async function setConnectionActive(businessId: string, connectionId: stri
   await tenant(businessId, (trx) =>
     trx.updateTable("mcp_connections").set({ status: active ? "active" : "disabled", updated_at: sql`now()` }).where("id", "=", connectionId).execute(),
   );
-  revalidatePath(`/b/${businessId}/connections`);
+  revalidatePath(`/b/${businessId}`, "layout"); // Connections and the Products step
 }
 
 export async function deleteConnection(businessId: string, connectionId: string): Promise<void> {
   await requireEditor(businessId);
   Id.parse(connectionId);
   await tenant(businessId, (trx) => trx.deleteFrom("mcp_connections").where("id", "=", connectionId).execute());
-  revalidatePath(`/b/${businessId}/connections`);
+  revalidatePath(`/b/${businessId}`, "layout"); // Connections and the Products step
 }

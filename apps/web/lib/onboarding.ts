@@ -19,12 +19,18 @@ export const prevStep = (s: StepKey): StepKey | null => {
   return i > 0 ? STEPS[i - 1]!.key : null;
 };
 
+type DoneKey = Exclude<StepKey, "review">;
+
+/** Steps that must be done before "Finish setup". Products and Protocols are optional. */
+export const REQUIRED_STEPS: readonly DoneKey[] = ["basics", "delivery", "handoff"];
+export const isRequired = (s: StepKey) => (REQUIRED_STEPS as readonly StepKey[]).includes(s);
+
 /** Situation answers needed for the Protocols step to count as done (or 1 document). */
 export const MIN_PROTOCOL_ANSWERS = 5;
 
 export interface Progress {
-  done: Record<Exclude<StepKey, "review">, boolean>;
-  counts: { products: number; zones: number; answers: number; documents: number; contacts: number };
+  done: Record<DoneKey, boolean>;
+  counts: { products: number; zones: number; answers: number; documents: number; contacts: number; systems: number };
   /** Core situations covered by answers or documents (live), and documents still being read. */
   coverage: ReturnType<typeof coverageCounts> & { reading: number };
   completedAt: Date | null;
@@ -52,22 +58,33 @@ export async function getProgress(trx: Tx, businessId: string): Promise<Progress
     ),
     documents: await n(trx.selectFrom("documents").select((eb) => eb.fn.countAll().as("n"))),
     contacts: await n(trx.selectFrom("escalation_rules").where("escalation_contact", "is not", null).select((eb) => eb.fn.countAll().as("n"))),
+    systems: await n(trx.selectFrom("mcp_connections").where("status", "=", "active").select((eb) => eb.fn.countAll().as("n"))),
   };
   const draft = await loadDraftProfile(trx);
   const coverage = { ...coverageCounts(draft.coverage), reading: draft.docs.filter((d) => d.status === "pending" || d.status === "processing").length };
   const identity = (b.identity ?? {}) as Record<string, unknown>;
   const done = {
     basics: !!(b.about?.trim() && b.mission?.trim() && String(identity.agent_name ?? "").trim()),
-    products: counts.products > 0,
+    // A connected product/order system stands in for a typed catalogue.
+    products: counts.products > 0 || counts.systems > 0,
     delivery: counts.zones > 0,
     protocols: coverage.covered + coverage.partial >= MIN_PROTOCOL_ANSWERS || counts.documents > 0,
     handoff: counts.contacts > 0,
   };
-  return { done, counts, coverage, completedAt: b.onboarding_completed_at, canFinish: done.basics && done.products && done.delivery && done.handoff };
+  return { done, counts, coverage, completedAt: b.onboarding_completed_at, canFinish: REQUIRED_STEPS.every((k) => done[k]) };
 }
 
-/** First step that isn't done yet, or Review when everything required is. */
-export const firstOpenStep = (p: Progress): StepKey => STEPS.find((s) => s.key !== "review" && !p.done[s.key])?.key ?? "review";
+/**
+ * Where "Continue setup" goes: the first step not done yet, except an optional
+ * step the owner has already moved past (a later step is done), or Review.
+ */
+export const firstOpenStep = (p: Progress): StepKey => {
+  const keys = STEPS.map((s) => s.key).filter((k): k is DoneKey => k !== "review");
+  return keys.find((k, i) => !p.done[k] && (isRequired(k) || !keys.slice(i + 1).some((later) => p.done[later]))) ?? "review";
+};
+
+/** Required steps still to do. */
+export const requiredLeft = (p: Progress) => REQUIRED_STEPS.filter((k) => !p.done[k]).length;
 
 export const doneCount = (p: Progress) => Object.values(p.done).filter(Boolean).length;
 export const TOTAL_REQUIRED = 5;
