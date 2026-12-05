@@ -2,7 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { recordSandboxMessage, resetSandboxConversation, resolveSandboxToken, withSystem } from "@sa/db";
 import { getDb } from "@/lib/db";
-import { enqueueAgentTurn } from "@/lib/jobs";
+import { enqueueAgentTurn, enqueueNotifyPush } from "@/lib/jobs";
 import { visitorId } from "@/lib/sandbox";
 
 export interface SandboxState {
@@ -27,6 +27,9 @@ export async function sendSandboxMessage(token: string, text: string): Promise<S
       console.error("[sandbox] enqueue failed:", e instanceof Error ? e.message : e);
       return { error: "The assistant couldn't be reached. Try again in a moment." };
     }
+  } else {
+    // A teammate is handling the test chat: alert their devices, as for a real customer.
+    await enqueueNotifyPush({ businessId, conversationId: res.conversationId }).catch(() => {});
   }
   revalidatePath(`/chat/${token}`);
   return {};

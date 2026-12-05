@@ -60,6 +60,7 @@ export default async function ConversationPage({
           canReply={canReplyNow(t)}
           windowClosesAt={t.windowClosesAt}
           sandbox={t.channel === "sandbox"}
+          takeoverAt={t.takeoverAt}
           messages={t.messages.map((m) => ({
             id: m.id,
             mine: m.direction === "outbound",

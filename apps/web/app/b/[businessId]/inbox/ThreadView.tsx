@@ -1,7 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useRef, useState, useTransition } from "react";
-import { retryReply, sendReply, setAi } from "./actions";
+import { keepChatAction, retryReply, sendReply, setAi } from "./actions";
 import { Send } from "@/components/icons";
 
 export interface InboxMsg {
@@ -53,6 +53,8 @@ export function ThreadView(props: {
   canReply: boolean;
   windowClosesAt: string | null;
   sandbox: boolean;
+  /** Set when the 12-hour reminder went out: the AI takes the chat back at takeoverAt. */
+  takeoverAt: string | null;
   messages: InboxMsg[];
 }) {
   const router = useRouter();
@@ -108,6 +110,13 @@ export function ThreadView(props: {
       if (r.error) setError(r.error);
       router.refresh();
     });
+  const keep = () =>
+    startToggle(async () => {
+      setError(null);
+      const r = await keepChatAction(props.businessId, props.conversationId);
+      if (r.error) setError(r.error);
+      router.refresh();
+    });
   const retry = (id: string) =>
     startRetry(async () => {
       setError(null);
@@ -132,6 +141,18 @@ export function ThreadView(props: {
           </span>
         </label>
       </div>
+
+      {props.takeoverAt && !props.aiOn && (
+        <div className="notice warn handback-banner" role="status">
+          <span>
+            <strong>No reply for 12 hours.</strong> The AI takes this chat back at {time(props.takeoverAt)} unless you reply or keep it.
+          </span>
+          <span className="row">
+            <button type="button" className="small-button" disabled={toggling} onClick={() => toggle(true)}>Turn the AI back on</button>
+            <button type="button" className="secondary small-button" disabled={toggling} onClick={keep}>Keep it with me</button>
+          </span>
+        </div>
+      )}
 
       <ol className="thread inbox-thread" aria-label="Messages" aria-live="polite">
         {props.messages.length === 0 && <li className="small muted">No messages yet.</li>}

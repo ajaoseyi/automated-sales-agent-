@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { InboxFilter, InboxRow } from "@sa/db";
+import { PushControl } from "@/components/PushControl";
 
 /** "2348031234567" -> "+234 803 123 4567"; other ids as they are. */
 export function formatNumber(n: string) {
@@ -40,6 +41,7 @@ export function InboxList(props: {
   needsPerson: number;
   activeId?: string;
 }) {
+  const vapidKey = process.env.VAPID_PUBLIC_KEY?.trim() || null;
   const base = `/b/${props.businessId}/inbox`;
   const qs = (f: InboxFilter, extra: Record<string, string> = {}) => {
     const p = new URLSearchParams({ ...(f !== "all" ? { f } : {}), ...(props.search ? { q: props.search } : {}), ...extra });
@@ -50,6 +52,7 @@ export function InboxList(props: {
     <aside className="inbox-list" aria-label="Conversations">
       <div className="inbox-list-head">
         <h1 className="inbox-title">Inbox</h1>
+        <PushControl vapidKey={vapidKey} />
         <form action={base} method="get" role="search" className="inbox-search">
           {props.filter !== "all" && <input type="hidden" name="f" value={props.filter} />}
           <label className="sr-only" htmlFor="inbox-q">Search by name or number</label>

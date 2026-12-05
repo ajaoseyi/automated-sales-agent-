@@ -58,6 +58,19 @@ describe("sales tools", () => {
     expect(no.text).not.toMatch(/10/);
   });
 
+  it("check_discount hands an above-limit discount to the owner when that rule is on", async () => {
+    const state = newSalesState();
+    const tools = new Map(
+      salesTools({ products, zones, limits, state, recordOrder: async () => "order-1", checkoutTools: [], discountHandoff: true }).map((t) => [t.exposed, t]),
+    );
+    const ok = await tools.get("check_discount")!.run({ percent: 5 });
+    expect(ok.text).toContain("Approved");
+    expect(state.handoff).toBeNull();
+    const big = await tools.get("check_discount")!.run({ percent: 30 });
+    expect(big.text).not.toMatch(/Not approved|10/);
+    expect(state.handoff).toMatch(/^\[owner_rule\] Discount request: 30%/);
+  });
+
   it("there is no tool that makes our own payment link", () => {
     const { tools } = make();
     expect(Object.keys(tools)).not.toContain("create_order_and_payment_link");

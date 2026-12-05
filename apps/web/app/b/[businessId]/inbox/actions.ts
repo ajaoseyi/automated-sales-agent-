@@ -1,7 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { beginHumanReply, canReplyNow, finishHumanReply, setAiReplies, type Tx } from "@sa/db";
+import { beginHumanReply, canReplyNow, finishHumanReply, keepChat, setAiReplies, type Tx } from "@sa/db";
 import { explainSendError, openAccessToken, sendText, WhatsAppSendError } from "@sa/whatsapp";
 import { enqueueAgentTurn } from "@/lib/jobs";
 import { requireMember, tenant } from "@/lib/session";
@@ -128,10 +128,23 @@ export async function setAi(businessId: string, conversationId: string, on: bool
       return { ...res, inWindow: canReplyNow({ channel: target.channel, lastInboundAt: target.lastInboundAt }) };
     });
     if (r.answerMessageId && r.inWindow) {
-      await enqueueAgentTurn({ businessId, conversationId, messageId: r.answerMessageId });
+      await enqueueAgentTurn({ businessId, conversationId, messageId: r.answerMessageId, handback: true });
     }
     revalidatePath(`/b/${businessId}/inbox`);
     return { ok: true };
+  } catch (e) {
+    return { error: friendly(e) };
+  }
+}
+
+/** "Keep it with me" on the 12-hour reminder: the person keeps the chat and the clock restarts. */
+export async function keepChatAction(businessId: string, conversationId: string): Promise<InboxActionResult> {
+  try {
+    await requireMember(businessId);
+    Id.parse(conversationId);
+    const changed = await tenant(businessId, (trx) => keepChat(trx, conversationId));
+    revalidatePath(`/b/${businessId}/inbox`);
+    return changed ? { ok: true } : { error: "The AI is already handling this chat." };
   } catch (e) {
     return { error: friendly(e) };
   }

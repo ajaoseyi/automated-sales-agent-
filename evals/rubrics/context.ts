@@ -30,7 +30,7 @@ const business: EvalBusiness = {
     { zone: "Lagos Island", fee: 3_500, eta: "same day if you order before 12 noon" },
   ],
   maxDiscountPct: 0,
-  escalations: ["The customer asks for a human", "The customer is angry or complains about an order"],
+  escalations: ["The customer asks for a human", "Refund, damaged item or complaint"],
 };
 
 /**

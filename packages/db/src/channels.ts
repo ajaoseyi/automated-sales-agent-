@@ -93,39 +93,59 @@ export async function recordInboundMessage(trx: Tx, businessId: string, m: Inbou
     .executeTakeFirst();
   if (!message) return null;
 
+  // A paused chat stays with the person; the hand-back sweep reminds them at
+  // 12 h and returns it to the AI 2 h later. One exception: a chat the sweep
+  // judged finished, where the customer now comes back after the business side
+  // has been quiet for HANDBACK_REMIND_HOURS. That's a new conversation in all
+  // but name, and the AI answers at once instead of making them wait 14 hours.
   let status = conversation.status;
-  if (status === "paused_for_human" && (await handoffExpired(trx, conversation.id))) status = "agent";
+  if (status === "paused_for_human" && (await endedAndQuiet(trx, conversation.id))) status = "agent";
 
   await trx
     .updateTable("conversations")
     .set({
       last_message_at: sql`now()`,
       last_inbound_at: sql`now()`,
-      ...(status !== conversation.status ? { status, escalation_reason: null, assigned_to: null, paused_at: null, handoff_notified_at: null } : {}),
+      ...(status !== conversation.status ? { ...RESUME_AI } : {}),
     })
     .where("id", "=", conversation.id)
     .execute();
   return { conversationId: conversation.id, messageId: message.id, status };
 }
 
-/** After a handoff, the agent takes the chat back once the business side has been quiet this long. */
-export const HANDOFF_WINDOW_HOURS = 12;
+/** No reply from the business side for this long: remind the person (then the AI takes over 2 h later). */
+export const HANDBACK_REMIND_HOURS = 12;
+/** Time between the reminder and the AI taking the chat back. */
+export const HANDBACK_TAKEOVER_HOURS = 2;
 
-/**
- * True when the business side has been quiet for HANDOFF_WINDOW_HOURS: nothing
- * sent since the chat was paused. Handoffs are silent (no message), so the
- * pause time itself starts the clock; a teammate's reply restarts it.
- */
-async function handoffExpired(trx: Tx, conversationId: string): Promise<boolean> {
+/** Columns to set when the AI gets a chat back. */
+export const RESUME_AI = {
+  status: "agent" as const,
+  escalation_reason: null,
+  assigned_to: null,
+  paused_at: null,
+  paused_by: null,
+  handoff_notified_at: null,
+  handback_reminded_at: null,
+  handback_ended_at: null,
+};
+
+/** Columns to set whenever a chat is (re)paused: the hand-back clock starts fresh. */
+export function pauseFields(by: "escalation" | "person", reason: string) {
+  return { status: "paused_for_human" as const, paused_by: by, escalation_reason: reason, paused_at: sql<Date>`now()`, handback_reminded_at: null, handback_ended_at: null };
+}
+
+/** The sweep judged this paused chat finished, and nobody on the business side has written since for HANDBACK_REMIND_HOURS. */
+async function endedAndQuiet(trx: Tx, conversationId: string): Promise<boolean> {
   const row = await trx
     .selectFrom("conversations")
     .select(
-      sql<boolean>`coalesce(greatest(paused_at, (select max(m.created_at) from messages m where m.conversation_id = conversations.id and m.direction = 'outbound')), last_message_at)
-        < now() - make_interval(hours => ${HANDOFF_WINDOW_HOURS})`.as("expired"),
+      sql<boolean>`handback_ended_at is not null and greatest(paused_at, (select max(m.created_at) from messages m where m.conversation_id = conversations.id and m.sender = 'human'))
+        < now() - make_interval(hours => ${HANDBACK_REMIND_HOURS})`.as("quiet"),
     )
     .where("id", "=", conversationId)
     .executeTakeFirst();
-  return row ? row.expired : true;
+  return row?.quiet === true;
 }
 
 // ---------------------------------------------------------------- teammate replies from the phone
@@ -172,9 +192,7 @@ export async function recordHumanEcho(trx: Tx, businessId: string, e: HumanEcho)
       customer_id: customer.id,
       channel: "whatsapp",
       channel_account_id: account.id,
-      status: "paused_for_human",
-      paused_at: sql`now()`,
-      escalation_reason: "teammate started the chat from the phone",
+      ...pauseFields("person", "teammate started the chat from the phone"),
     })
     .returning(["id", "status"])
     .executeTakeFirstOrThrow();
@@ -190,7 +208,8 @@ export async function recordHumanEcho(trx: Tx, businessId: string, e: HumanEcho)
     .updateTable("conversations")
     .set({
       last_message_at: sql`now()`,
-      ...(takeOver ? { status: "paused_for_human" as const, paused_at: sql`now()`, escalation_reason: "teammate replied from the phone" } : {}),
+      // A person replying restarts the hand-back clock too (it counts their latest message).
+      ...(takeOver ? pauseFields("person", "teammate replied from the phone") : { handback_reminded_at: null }),
     })
     .where("id", "=", conversation.id)
     .execute();

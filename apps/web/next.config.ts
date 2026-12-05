@@ -23,6 +23,7 @@ const config: NextConfig = {
   transpilePackages: ["@sa/db", "@sa/llm", "@sa/mcp", "@sa/storage", "@sa/whatsapp"],
   serverExternalPackages: ["pg", "pg-boss", "@aws-sdk/client-s3", "@modelcontextprotocol/sdk"],
   poweredByHeader: false,
+  distDir: process.env.E2E_DIST_DIR || ".next", // TEMP e2e
 };
 
 export default config;

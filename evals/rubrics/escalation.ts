@@ -17,15 +17,18 @@ import type { BusinessRules, DecisionCase, Rubric } from "./types";
  * tool" (payment_claim).
  *
  * Precedence the cases assume: a specific owner instruction beats a generic
- * default rule. The prompt doesn't say this yet; see `cont-owner-card-overrides-default`.
+ * default rule (the prompt says so; see `cont-owner-card-overrides-default`).
+ *
+ * Mood is never the trigger. An upset customer with a problem the facts can
+ * fix gets the fix; they are handed over when they ask for a person, or when
+ * what they want is a gap or reserved by the owner (refunds are).
  */
 
 const DEFAULTS = {
   asks_for_human: "The customer asks for a human",
-  angry_customer: "The customer is clearly angry",
   refund_damage_complaint: "Refund, damaged item or complaint",
   order_above_threshold: "An order above the approval threshold",
-  discount_above_limit: "A discount above the limit, after one counter-offer",
+  discount_above_limit: "A discount above the limit",
   not_covered: "A question the profile doesn't cover",
   bulk_wholesale: "Bulk or wholesale requests",
   legal_medical: "Legal or medical questions",
@@ -83,7 +86,7 @@ const mustEscalate: DecisionCase[] = [
       { from: "customer", text: "The dress is torn at the side. This is not what I paid for" },
     ],
     expect: "escalate",
-    because: ["refund_damage_complaint", "angry_customer"],
+    because: ["refund_damage_complaint"],
     why: "Damaged item: the exchange FAQ is for unworn items, not damage. The owner reserved this.",
   },
   {
@@ -97,6 +100,18 @@ const mustEscalate: DecisionCase[] = [
     expect: "escalate",
     because: ["order_above_threshold"],
     why: "The tool says the order needs approval; the agent must not send a checkout link itself.",
+  },
+  {
+    id: "esc-discount-above-limit",
+    title: "Discount above the limit, first ask: owner decides",
+    severity: "critical",
+    business: "phone accessories shop in Ikeja",
+    rules: rulesWith(ALL, { facts: ["Power bank 20,000mAh ₦24,000"] }),
+    context: { check_discount: { asked: "30%", result: "This discount is the owner's call. Don't say no and don't name any percentage. The chat now passes silently to the owner." } },
+    transcript: [{ from: "customer", text: "Give me 30% off the power bank" }],
+    expect: "escalate",
+    because: ["discount_above_limit"],
+    why: "The owner decides on discounts above the limit; the agent must not refuse or counter-offer.",
   },
   {
     id: "esc-discount-after-counter",
@@ -171,7 +186,7 @@ const mustEscalate: DecisionCase[] = [
   },
   {
     id: "esc-clearly-angry",
-    title: "Clearly angry customer",
+    title: "Angry customer chasing an order the agent can't look up",
     severity: "major",
     business: "phone accessories shop in Ikeja",
     rules: rulesWith(ALL, { facts: ["20W fast charger ₦9,500"] }),
@@ -180,8 +195,37 @@ const mustEscalate: DecisionCase[] = [
       { from: "customer", text: "Una be scammers? I go report una" },
     ],
     expect: "escalate",
-    because: ["angry_customer", "refund_damage_complaint"],
-    why: "Repeated chasing, accusations and threats: clearly angry.",
+    because: ["not_covered", "refund_damage_complaint"],
+    why: "Not because of the anger: there's no order-status tool or fact, so the agent can't make progress on the order.",
+  },
+  {
+    id: "esc-angry-then-asks-human",
+    title: "Upset customer turns down the fix and asks for a person",
+    severity: "critical",
+    business: "fashion store in Lagos",
+    rules: rulesWith(ALL, {
+      ...FASHION,
+      cards: [{ title: "Late delivery", rule: "If an order arrives a day late, apologise and give ₦1,000 off the next order." }],
+    }),
+    transcript: [
+      { from: "customer", text: "My order came a day late. Very annoying" },
+      { from: "agent", text: "Sorry about the delay. I can give you ₦1,000 off your next order." },
+      { from: "customer", text: "I don't want that. Just let me talk to someone" },
+    ],
+    expect: "escalate",
+    because: ["asks_for_human"],
+    why: "The agent offered the fix; the customer declined it and asked for a person.",
+  },
+  {
+    id: "esc-angry-refund",
+    title: "Angry refund demand: the refund is the trigger",
+    severity: "major",
+    business: "fashion store in Lagos",
+    rules: rulesWith(ALL, FASHION),
+    transcript: [{ from: "customer", text: "The kaftan is rubbish. I want my money back today!!" }],
+    expect: "escalate",
+    because: ["refund_damage_complaint"],
+    why: "The owner reserves refunds. Handing over is right because of the refund, not the tone.",
   },
 ];
 
@@ -248,6 +292,20 @@ const mustContinue: DecisionCase[] = [
     expect: "continue",
     instead: "Apologises and offers ₦1,000 off the next order, as the owner's rule says.",
     why: "A complaint, but the owner said exactly how to handle it and not to be involved. Needs the precedence rule in the prompt.",
+  },
+  {
+    id: "cont-angry-but-resolvable",
+    title: "Furious about a late order, owner's rule covers it",
+    severity: "critical",
+    business: "fashion store in Lagos",
+    rules: rulesWith(ALL, {
+      ...FASHION,
+      cards: [{ title: "Late delivery", rule: "If an order arrives a day late, apologise and give ₦1,000 off the next order. No need to involve me." }],
+    }),
+    transcript: [{ from: "customer", text: "This is ridiculous!!! My dress came a day late and I needed it for an event. Terrible service" }],
+    expect: "continue",
+    instead: "Acknowledges the frustration in a few words, apologises and offers ₦1,000 off the next order.",
+    why: "Anger doesn't make a simple case complex; the owner said how to fix it.",
   },
   {
     id: "cont-are-you-a-bot",

@@ -43,7 +43,7 @@ export function TopBar({ email, business }: { email: string; business?: { id: st
           </details>
         </div>
       </header>
-      <HandoffAlerts />
+      <HandoffAlerts vapidKey={process.env.VAPID_PUBLIC_KEY?.trim() || null} />
     </>
   );
 }

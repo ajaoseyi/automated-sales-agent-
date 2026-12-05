@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import pg from "pg";
 import { runner } from "node-pg-migrate";
 import { PgBoss } from "pg-boss";
-import { PGBOSS_SCHEMA, QUEUES } from "./jobs";
+import { HANDBACK_SWEEP_CRON, PGBOSS_SCHEMA, QUEUES } from "./jobs";
 
 export const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations");
 
@@ -45,6 +45,8 @@ async function installJobQueue(ownerUrl: string, log: (m: string) => void) {
       await boss.updateQueue(q.name, options);
     } else await boss.createQueue(q.name, q.options);
   }
+  // Recurring jobs (run by whichever worker is up; pg-boss makes sure only one fires per slot).
+  await boss.schedule(QUEUES.handbackSweep.name, HANDBACK_SWEEP_CRON);
   await boss.stop({ graceful: false });
 
   const client = new pg.Client({ connectionString: ownerUrl });

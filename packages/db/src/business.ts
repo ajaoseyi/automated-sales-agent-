@@ -4,10 +4,9 @@ import { sql, withUser, type Db, type Tx } from "./client";
 /** Default escalation rules every business starts with (each toggleable). */
 export const DEFAULT_ESCALATION_RULES = [
   { key: "asks_for_human", description: "The customer asks for a human", trigger_type: "intent" },
-  { key: "angry_customer", description: "The customer is clearly angry", trigger_type: "intent" },
   { key: "refund_damage_complaint", description: "Refund, damaged item or complaint", trigger_type: "intent" },
   { key: "order_above_threshold", description: "An order above the approval threshold", trigger_type: "threshold" },
-  { key: "discount_above_limit", description: "A discount above the limit, after one counter-offer", trigger_type: "tool" },
+  { key: "discount_above_limit", description: "A discount above the limit", trigger_type: "tool" },
   { key: "not_covered", description: "A question the profile doesn't cover", trigger_type: "coverage" },
   { key: "bulk_wholesale", description: "Bulk or wholesale requests", trigger_type: "intent" },
   { key: "legal_medical", description: "Legal or medical questions", trigger_type: "intent" },

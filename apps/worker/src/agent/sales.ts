@@ -183,6 +183,11 @@ export interface SalesDeps {
    * Empty: the business has no online checkout, so a teammate takes the payment.
    */
   checkoutTools: string[];
+  /**
+   * The owner's "discount above the limit" handover rule is on: a discount the
+   * limit doesn't allow goes to the owner instead of being declined.
+   */
+  discountHandoff?: boolean;
 }
 
 export function salesTools(d: SalesDeps): BuiltinTool[] {
@@ -235,7 +240,11 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
         if (!Number.isFinite(pct) || pct <= 0) return { ok: false, text: "percent must be a positive number." };
         if (d.limits.max_discount_pct <= 0) return { ok: true, text: "No discounts are offered. Politely say the prices are fixed." };
         if (pct <= d.limits.max_discount_pct) return { ok: true, text: `Approved: you may give ${pct}%. Pass discount_pct=${pct} to quote_order.` };
-        return { ok: true, text: `Not approved. Don't name any other percentage. Politely decline; if the customer insists, hand the chat to the owner with escalate.` };
+        if (d.discountHandoff) {
+          d.state.handoff = `[owner_rule] Discount request: ${pct}% (above the limit) — suggest: owner decides on the discount`;
+          return { ok: true, text: "This discount is the owner's call. Don't say no and don't name any percentage. The chat now passes silently to the owner; nothing you write this turn is sent." };
+        }
+        return { ok: true, text: `Not approved. Don't name any other percentage. Politely decline, even if the customer pushes.` };
       },
     ),
     tool(
@@ -329,15 +338,35 @@ export function salesTools(d: SalesDeps): BuiltinTool[] {
     tool(
       {
         name: "escalate",
-        description: "Silently pass the chat to a human teammate, who continues on this same number. Use for anything the rules say to hand over, or you can't answer from the facts. Your reply this turn is not sent.",
-        parameters: { type: "object", properties: { reason: { type: "string", description: "Short internal reason" } }, required: ["reason"] },
+        description:
+          "Silently pass the chat to a human teammate, who continues on this same number. Use for anything the rules say to hand over, or you can't answer from the facts. " +
+          "Not for a customer who is only upset: offer the fix first. Your reply this turn is not sent.",
+        parameters: {
+          type: "object",
+          properties: {
+            trigger: { type: "string", enum: [...ESCALATION_TRIGGERS], description: "Why: the customer asked for a person, the facts don't cover it, an owner rule reserves it, you tried and can't progress, or a payment needs checking" },
+            reason: { type: "string", description: "Short internal reason: what the customer wants" },
+            suggested_action: { type: "string", description: "What the teammate should do next, in a few words" },
+          },
+          required: ["trigger", "reason"],
+        },
       },
       (args) => {
-        d.state.handoff = String(args.reason ?? "agent requested handoff").slice(0, 200);
+        d.state.handoff = handoffSummary(args);
         return { ok: true, text: "Done. A teammate continues this chat. Your reply this turn will not be sent; just reply OK." };
       },
     ),
   ];
+}
+
+export const ESCALATION_TRIGGERS = ["asked_for_human", "policy_gap", "owner_rule", "cannot_progress", "payment_claim"] as const;
+
+/** One line for the handoff alert: "[policy_gap] wants delivery to Kano — suggest: quote a fee". */
+export function handoffSummary(args: Record<string, unknown>): string {
+  const reason = str(args.reason) ?? "agent requested handoff";
+  const trigger = (ESCALATION_TRIGGERS as readonly string[]).includes(String(args.trigger)) ? `[${String(args.trigger)}] ` : "";
+  const action = str(args.suggested_action);
+  return `${trigger}${reason}${action ? ` — suggest: ${action}` : ""}`.slice(0, 200);
 }
 
 /** One line for the handoff alert: what was agreed and the total. */

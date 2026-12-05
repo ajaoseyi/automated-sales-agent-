@@ -1,33 +1,55 @@
 import { Resend } from "resend";
-import { formatNaira, HANDOFF_WINDOW_HOURS, sql, type BusinessJob, type Db, type Tx } from "@sa/db";
+import { formatNaira, HANDBACK_REMIND_HOURS, HANDBACK_TAKEOVER_HOURS, sql, type BusinessJob, type Db, type Tx } from "@sa/db";
 import { sendText } from "@sa/whatsapp";
 import { businessHandler } from "../handler";
 import { whatsappTokenFor } from "../agent/channel";
+import { chatPath, pushToMembers } from "../push/notify";
 
 export interface NotifyHandoffJob extends BusinessJob {
   conversationId: string;
   reason: string;
+  /**
+   * handoff (default): the agent just handed the chat over.
+   * reminder: nobody on the business side has replied for 12 hours.
+   * takeover: still nobody, so the AI has taken the chat back.
+   */
+  kind?: "handoff" | "reminder" | "takeover";
 }
 
 /**
- * Silent handoff: the agent has stopped replying in a chat. Tell the sales
- * person so they continue it from the same WhatsApp number. Where it goes:
- *  - each handoff contact set in setup: a phone number gets a WhatsApp message
- *    from the business number, an email address gets an email
- *  - if none is set or none could be reached: ALERT_EMAIL_TO, else the
- *    business's owners/admins by email
+ * Tell the sales people about a chat that needs them (or needed them). Where it goes:
+ *  - push notification to every member's phone/laptop that turned alerts on
+ *  - a reminder or take-over notice goes to the chat's assignee by email when
+ *    there is one; otherwise, like a handoff, to each handoff contact set in
+ *    setup (a phone number gets a WhatsApp message from the business number,
+ *    an email address gets an email)
+ *  - if nothing reached anyone: ALERT_EMAIL_TO, else owners/admins by email
  * The customer is never told; nothing is sent to them.
  */
 export function notifyHandoffHandler(db: Db) {
   return businessHandler<NotifyHandoffJob>(db, async ({ job, tx }) => {
     const { businessId, conversationId, reason } = job.data;
+    const kind = job.data.kind ?? "handoff";
     const ctx = await tx((trx) => loadContext(trx, businessId, conversationId));
-    if (!ctx || ctx.status !== "paused_for_human" || ctx.notifiedAt) return; // resumed meanwhile, or already done
+    if (!ctx) return;
+    // Resumed meanwhile, already done, or someone acted since the reminder was queued.
+    if (kind === "handoff" && (ctx.status !== "paused_for_human" || ctx.notifiedAt)) return;
+    if (kind === "reminder" && (ctx.status !== "paused_for_human" || !ctx.remindedAt)) return;
 
-    const alert = buildAlert({ ...ctx, reason, businessId, conversationId });
+    const alert = kind === "handoff" ? buildAlert({ ...ctx, reason, businessId, conversationId }) : buildHandbackAlert({ ...ctx, kind, businessId, conversationId });
     const delivered: string[] = [];
     const failures: string[] = [];
-    for (const c of ctx.contacts) {
+
+    const pushed = await pushToMembers(tx, businessId, conversationId, "handoff", {
+      title: alert.subject,
+      body: alert.push,
+      url: chatPath(businessId, conversationId),
+      tag: `handoff-${conversationId}`,
+    });
+    if (pushed) delivered.push("push");
+
+    const recipients = kind !== "handoff" && ctx.assigneeEmail ? [ctx.assigneeEmail] : ctx.contacts;
+    for (const c of recipients) {
       try {
         if (isEmail(c)) await sendEmail(c, alert.subject, alert.text);
         else if (ctx.whatsappNumberId) await sendText({ phoneNumberId: ctx.whatsappNumberId, accessToken: ctx.whatsappToken, to: toWaId(c), body: alert.text });
@@ -49,10 +71,10 @@ export function notifyHandoffHandler(db: Db) {
         }
       }
     }
-    if (!delivered.length) throw new Error(`handoff alert not delivered (${failures.join("; ") || "no contact"})`); // pg-boss retries
+    if (!delivered.length) throw new Error(`${kind} alert not delivered (${failures.join("; ") || "no contact"})`); // pg-boss retries
     if (failures.length) console.warn(`[notify-handoff] ${conversationId}: partly delivered (${failures.join("; ")})`);
-    await tx((trx) => trx.updateTable("conversations").set({ handoff_notified_at: sql`now()` }).where("id", "=", conversationId).execute());
-    console.log(`[notify-handoff] ${conversationId}: alerted via ${[...new Set(delivered)].join(", ")}`);
+    if (kind === "handoff") await tx((trx) => trx.updateTable("conversations").set({ handoff_notified_at: sql`now()` }).where("id", "=", conversationId).execute());
+    console.log(`[notify-handoff] ${conversationId}: ${kind} alert via ${[...new Set(delivered)].join(", ")}`);
   });
 }
 
@@ -61,7 +83,7 @@ async function loadContext(trx: Tx, businessId: string, conversationId: string) 
     .selectFrom("conversations")
     .innerJoin("customers", "customers.id", "conversations.customer_id")
     .leftJoin("channel_accounts", "channel_accounts.id", "conversations.channel_account_id")
-    .select(["conversations.status", "conversations.channel", "conversations.handoff_notified_at", "conversations.summary", "customers.name", "customers.channel_user_id", "channel_accounts.external_id", "channel_accounts.mode"])
+    .select(["conversations.status", "conversations.channel", "conversations.handoff_notified_at", "conversations.handback_reminded_at", "conversations.assigned_to", "conversations.summary", "customers.name", "customers.channel_user_id", "channel_accounts.external_id", "channel_accounts.mode"])
     .where("conversations.id", "=", conversationId)
     .executeTakeFirst();
   if (!c) return null;
@@ -98,9 +120,12 @@ async function loadContext(trx: Tx, businessId: string, conversationId: string) 
     .where("memberships.business_id", "=", businessId)
     .where("memberships.role", "in", ["owner", "admin"])
     .execute();
+  const assignee = c.assigned_to ? await trx.selectFrom("user").select("email").where("id", "=", c.assigned_to).executeTakeFirst() : undefined;
   return {
     status: c.status,
     notifiedAt: c.handoff_notified_at,
+    remindedAt: c.handback_reminded_at,
+    assigneeEmail: assignee?.email && !assignee.email.endsWith("@example.com") ? assignee.email : null,
     sandbox: c.channel === "sandbox",
     coexistence: c.mode === "coexistence",
     customerName: c.name,
@@ -165,7 +190,40 @@ export function buildAlert(a: {
     text:
       `🔔 ${test}${a.businessName} — ${who} needs a person.\nReason: ${a.reason}.${quote}\n\n` +
       `The assistant has gone quiet in this chat. Reply to them from the inbox on the dashboard${a.coexistence ? " or the WhatsApp Business app" : ""}. ` +
-      `If nobody replies for ${HANDOFF_WINDOW_HOURS} hours, the assistant picks the chat back up.${dash}`,
+      `If nobody replies for ${HANDBACK_REMIND_HOURS} hours you'll get a reminder, and ${HANDBACK_TAKEOVER_HOURS} hours after that the assistant takes the chat back.${dash}`,
+    push: `${who} — ${a.reason}.${a.lastMessage ? ` “${a.lastMessage.slice(0, 140)}”` : ""}`,
+  };
+}
+
+/** The 12-hour reminder, and the notice that the AI has taken a chat back. */
+export function buildHandbackAlert(a: {
+  kind: "reminder" | "takeover";
+  businessName: string;
+  customerName: string | null;
+  customerId: string;
+  sandbox: boolean;
+  lastMessage: string | null;
+  businessId?: string;
+  conversationId?: string;
+}) {
+  const who = a.customerName ? `${a.customerName} (${maskNumber(a.customerId)})` : maskNumber(a.customerId);
+  const test = a.sandbox ? "[TEST CHAT] " : "";
+  const app = process.env.APP_URL?.replace(/\/$/, "");
+  const link = app && a.businessId && a.conversationId ? `\nOpen the chat: ${app}/b/${a.businessId}/inbox/${a.conversationId}` : "";
+  const quote = a.lastMessage ? `\nLast message: “${a.lastMessage.slice(0, 200)}”` : "";
+  if (a.kind === "reminder") {
+    return {
+      subject: `${test}${a.businessName}: no reply to ${a.customerName ?? "a customer"} for ${HANDBACK_REMIND_HOURS} hours`,
+      text:
+        `⏰ ${test}${a.businessName} — nobody has replied to ${who} for ${HANDBACK_REMIND_HOURS} hours.${quote}\n\n` +
+        `Open the chat to reply, turn the AI back on, or keep it with you. If nobody does anything in the next ${HANDBACK_TAKEOVER_HOURS} hours, the assistant takes the chat back.${link}`,
+      push: `No reply to ${who} for ${HANDBACK_REMIND_HOURS} h. The AI takes over in ${HANDBACK_TAKEOVER_HOURS} h unless you reply or keep it.`,
+    };
+  }
+  return {
+    subject: `${test}${a.businessName}: the AI has taken over the chat with ${a.customerName ?? "a customer"}`,
+    text: `🤖 ${test}${a.businessName} — nobody replied to ${who}, so the assistant has taken the chat back.${quote}\n\nYou can still read it and take over again from the inbox.${link}`,
+    push: `Nobody replied to ${who}, so the AI has taken the chat back.`,
   };
 }
 

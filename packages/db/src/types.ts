@@ -270,6 +270,12 @@ export interface ConversationsTable {
   handoff_notified_at: Timestamp | null;
   /** The customer's latest message: WhatsApp allows free-form replies for 24 h after it. */
   last_inbound_at: Timestamp | null;
+  /** Why the AI is off: the agent escalated, or a person took over. */
+  paused_by: "escalation" | "person" | null;
+  /** When the "no reply for 12 hours" reminder went out for this pause. */
+  handback_reminded_at: Timestamp | null;
+  /** When the 12-hour check judged the chat clearly ended. */
+  handback_ended_at: Timestamp | null;
 }
 
 export type ChannelProvider = "whatsapp_cloud";
@@ -357,6 +363,21 @@ export interface MessagesTable {
 }
 
 export type MessageStatus = "pending" | "sent" | "delivered" | "read" | "failed";
+
+export type PushLevel = "handoffs" | "mine" | "all";
+
+export interface PushSubscriptionsTable {
+  id: Generated<string>;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  level: Generated<PushLevel>;
+  user_agent: string | null;
+  created_at: Generated<Timestamp>;
+  last_success_at: Timestamp | null;
+  failures: Generated<number>;
+}
 
 export interface ConversationReadsTable {
   user_id: string;
@@ -463,6 +484,7 @@ export interface DB {
   conversations: ConversationsTable;
   messages: MessagesTable;
   conversation_reads: ConversationReadsTable;
+  push_subscriptions: PushSubscriptionsTable;
   orders: OrdersTable;
   sandbox_links: SandboxLinksTable;
   usage_events: UsageEventsTable;

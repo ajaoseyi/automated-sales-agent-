@@ -1,4 +1,5 @@
 import { sql, type Tx } from "./client";
+import { HANDBACK_TAKEOVER_HOURS, pauseFields, RESUME_AI } from "./channels";
 import type { ConversationStatus, MessageStatus, MsgSender } from "./types";
 
 /**
@@ -122,6 +123,9 @@ export interface Thread {
   lastInboundAt: string | null;
   /** When the reply window closes; null when the channel has none (test chat) or it never opened. */
   windowClosesAt: string | null;
+  /** The hand-back reminder went out: the AI takes the chat back at takeoverAt unless someone acts. */
+  handbackRemindedAt: string | null;
+  takeoverAt: string | null;
   messages: ThreadMessage[];
   order: { items: unknown; totalKobo: string; status: string } | null;
 }
@@ -132,7 +136,7 @@ export async function loadThread(trx: Tx, conversationId: string, limit = 300): 
     .selectFrom("conversations as c")
     .innerJoin("customers as cu", "cu.id", "c.customer_id")
     .leftJoin("channel_accounts as ca", "ca.id", "c.channel_account_id")
-    .select(["c.id", "c.channel", "c.status", "c.escalation_reason", "c.summary", "c.facts", "c.last_inbound_at", "c.channel_account_id", "cu.name", "cu.channel_user_id", "ca.external_id"])
+    .select(["c.id", "c.channel", "c.status", "c.escalation_reason", "c.summary", "c.facts", "c.last_inbound_at", "c.channel_account_id", "c.handback_reminded_at", "cu.name", "cu.channel_user_id", "ca.external_id"])
     .where("c.id", "=", conversationId)
     .executeTakeFirst();
   if (!c) return null;
@@ -165,6 +169,8 @@ export async function loadThread(trx: Tx, conversationId: string, limit = 300): 
     channelAccountId: c.channel_account_id,
     lastInboundAt: lastInbound,
     windowClosesAt: c.channel === "whatsapp" && lastInbound ? new Date(Date.parse(lastInbound) + REPLY_WINDOW_HOURS * 3600_000).toISOString() : null,
+    handbackRemindedAt: c.status === "paused_for_human" ? iso(c.handback_reminded_at) : null,
+    takeoverAt: c.status === "paused_for_human" && c.handback_reminded_at ? new Date(Date.parse(iso(c.handback_reminded_at)!) + HANDBACK_TAKEOVER_HOURS * 3600_000).toISOString() : null,
     messages: rows.reverse().map((m) => ({
       id: m.id,
       direction: m.direction,
@@ -226,7 +232,9 @@ export async function beginHumanReply(trx: Tx, businessId: string, userId: strin
     .updateTable("conversations")
     .set({
       last_message_at: sql`now()`,
-      ...(tookOver ? { status: "paused_for_human" as const, paused_at: sql`now()`, escalation_reason: "a teammate replied from the inbox", handoff_notified_at: sql`now()` } : {}),
+      // Taking over: nobody needs alerting, the person is already here. Either way a
+      // reply restarts the hand-back clock (it counts the latest human message).
+      ...(tookOver ? { ...pauseFields("person", "a teammate replied from the inbox"), handoff_notified_at: sql`now()` } : { handback_reminded_at: null }),
     })
     .where("id", "=", conversationId)
     .execute();
@@ -259,9 +267,9 @@ export async function setAiReplies(trx: Tx, conversationId: string, on: boolean)
     .updateTable("conversations")
     .set(
       on
-        ? { status: "agent", escalation_reason: null, assigned_to: null, paused_at: null, handoff_notified_at: null }
+        ? RESUME_AI
         // Turned off by hand: nobody needs alerting, the person is already here.
-        : { status: "paused_for_human", escalation_reason: "a teammate turned the AI off", paused_at: sql`now()`, handoff_notified_at: sql`now()` },
+        : { ...pauseFields("person", "a teammate turned the AI off"), handoff_notified_at: sql`now()` },
     )
     .where("id", "=", conversationId)
     .execute();
@@ -275,6 +283,22 @@ export async function setAiReplies(trx: Tx, conversationId: string, on: boolean)
     .orderBy("id", "desc")
     .executeTakeFirst();
   return { changed: true, answerMessageId: last?.direction === "inbound" ? last.id : null };
+}
+
+/**
+ * "Keep it with me" on the hand-back reminder: the person keeps the chat and
+ * the 12-hour clock starts again. Run under withTenant.
+ */
+export async function keepChat(trx: Tx, conversationId: string): Promise<boolean> {
+  const res = await trx
+    .updateTable("conversations")
+    .set({ paused_at: sql`now()`, handback_reminded_at: null, handback_ended_at: null })
+    .where("id", "=", conversationId)
+    .where("status", "=", "paused_for_human")
+    .executeTakeFirst();
+  const changed = Number(res.numUpdatedRows ?? 0) > 0;
+  if (changed) await logEvent(trx, "keep_chat", "conversation", conversationId);
+  return changed;
 }
 
 // ---------------------------------------------------------------- delivery ticks

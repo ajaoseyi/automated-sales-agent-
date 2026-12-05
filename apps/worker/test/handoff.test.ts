@@ -87,7 +87,7 @@ describe.skipIf(!APP_URL || !OWNER_URL)("silent handoff (RLS)", () => {
     expect(next?.status).toBe("paused_for_human"); // the agent doesn't answer while a person is on it
   });
 
-  it("the 12h window counts from the silent handoff, so the agent doesn't jump straight back in", async () => {
+  it("a paused chat stays with the person after 12 h (the sweep hands it back), unless it was judged finished", async () => {
     const r = await inbound("2348033334444", "hi", `in3-${Date.now()}`);
     // Simulate an old agent reply (2 days ago), then a silent handoff now.
     await owner.transaction().execute(async (trx) => {
@@ -97,7 +97,11 @@ describe.skipIf(!APP_URL || !OWNER_URL)("silent handoff (RLS)", () => {
     });
     expect((await inbound("2348033334444", "hello?", `in4-${Date.now()}`))?.status).toBe("paused_for_human");
     await owner.updateTable("conversations").set({ paused_at: sql`now() - interval '13 hours'` }).where("id", "=", r!.conversationId).execute();
-    expect((await inbound("2348033334444", "anyone?", `in5-${Date.now()}`))?.status).toBe("agent"); // quiet for 12h+: agent resumes
+    // Quiet for 12 h+: still the person's until the sweep's reminder and take-over.
+    expect((await inbound("2348033334444", "anyone?", `in5-${Date.now()}`))?.status).toBe("paused_for_human");
+    // The sweep judged the chat finished; the customer comes back with something new: the AI answers at once.
+    await owner.updateTable("conversations").set({ handback_ended_at: sql`now() - interval '1 hour'` }).where("id", "=", r!.conversationId).execute();
+    expect((await inbound("2348033334444", "new question", `in5b-${Date.now()}`))?.status).toBe("agent");
   });
 
   it("the alert job notifies (email fallback) and marks the chat notified; a second run does nothing", async () => {

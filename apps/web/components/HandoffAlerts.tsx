@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { Close } from "./icons";
+import { enablePush, needsInstall, pushSupported, registerWorker } from "@/lib/push-client";
 
 interface Alert {
   conversationId: string;
@@ -45,13 +46,14 @@ const supported = () => typeof window !== "undefined" && typeof window.Notificat
  *   (tagged by chat, so several open tabs show it once).
  * - Without permission, the same alert shows as a banner on the page.
  */
-export function HandoffAlerts() {
+export function HandoffAlerts({ vapidKey = null }: { vapidKey?: string | null }) {
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("default");
   const [promptHidden, setPromptHidden] = useState(true);
   const [banners, setBanners] = useState<Alert[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    void registerWorker(); // ready for push and notification clicks
     if (!supported()) {
       setPermission("unsupported");
       return;
@@ -108,6 +110,14 @@ export function HandoffAlerts() {
 
   const ask = async () => {
     if (!supported()) return;
+    // With push configured, one click also subscribes this browser, so alerts
+    // arrive even when the dashboard is closed.
+    if (vapidKey && pushSupported() && !needsInstall()) {
+      const r = await enablePush(vapidKey);
+      setPermission(Notification.permission);
+      if (r.state === "on") new Notification("Alerts are on", { body: "You'll get an alert here when a chat needs you, even with this page closed.", tag: "alerts-on" });
+      return;
+    }
     const p = await Notification.requestPermission();
     setPermission(p);
     if (p === "granted") new Notification("Alerts are on", { body: "You'll get an alert here when a chat needs a person.", tag: "alerts-on" });

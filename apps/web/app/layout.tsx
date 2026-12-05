@@ -8,7 +8,13 @@ const display = Bricolage_Grotesque({ subsets: ["latin"], variable: "--font-disp
 const sans = Inter({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
 const mono = JetBrains_Mono({ subsets: ["latin"], weight: ["500", "600"], variable: "--font-mono", display: "swap" });
 
-export const metadata: Metadata = { title: { default: BRAND, template: `%s · ${BRAND}` }, description: "Your best salesperson, open all night on WhatsApp." };
+export const metadata: Metadata = {
+  title: { default: BRAND, template: `%s · ${BRAND}` },
+  description: "Your best salesperson, open all night on WhatsApp.",
+  icons: { icon: "/icon-192.png", apple: "/apple-touch-icon.png" },
+  // Installed on an iPhone home screen it opens full screen, like an app (needed for push there).
+  appleWebApp: { capable: true, title: BRAND, statusBarStyle: "default" },
+};
 export const viewport: Viewport = { themeColor: [{ media: "(prefers-color-scheme: light)", color: "#F6F3EC" }, { media: "(prefers-color-scheme: dark)", color: "#11154A" }] };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -30,8 +30,17 @@ export async function enqueueExtractDocument(job: BusinessJob & { documentId: st
  * ("hi" / "how much" / "for the red one") land before the agent answers; the
  * worker only replies to the latest inbound message in the conversation.
  */
-export async function enqueueAgentTurn(job: BusinessJob & { conversationId: string; messageId: string }) {
-  return (await boss()).send(QUEUES.agentTurn.name, job, { singletonKey: job.messageId, startAfter: 3 });
+export async function enqueueAgentTurn(job: BusinessJob & { conversationId: string; messageId: string; handback?: boolean }) {
+  return (await boss()).send(QUEUES.agentTurn.name, job, { singletonKey: job.messageId, startAfter: job.handback ? 0 : 3 });
+}
+
+/**
+ * Push a customer's message in a chat a person is handling to teammates'
+ * devices. One job per chat at a time, a few seconds later, so a burst of
+ * messages becomes one notification.
+ */
+export async function enqueueNotifyPush(job: BusinessJob & { conversationId: string }) {
+  return (await boss()).send(QUEUES.notifyPush.name, job, { singletonKey: job.conversationId, startAfter: 5 });
 }
 
 /**

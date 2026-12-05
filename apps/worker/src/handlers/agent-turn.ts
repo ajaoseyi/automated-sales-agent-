@@ -1,5 +1,5 @@
 import type { PgBoss } from "pg-boss";
-import { QUEUES, SANDBOX_CHANNEL, sql, type BusinessJob, type Db, type Tx } from "@sa/db";
+import { pauseFields, QUEUES, SANDBOX_CHANNEL, sql, type BusinessJob, type Db, type Tx } from "@sa/db";
 import { chatWithTools, llmAvailable, traced, withTraceAttributes, type ChatMessage, type ToolChatMessage, type ToolSpec, type TraceHandle } from "@sa/llm";
 import { openSession, openToken } from "@sa/mcp";
 import { businessHandler } from "../handler";
@@ -20,7 +20,13 @@ export interface AgentTurnJob extends BusinessJob {
   conversationId: string;
   /** The inbound message that triggered this turn. */
   messageId: string;
+  /** The AI is taking the chat back from a teammate (hand-back or "AI replies" ticked). */
+  handback?: boolean;
 }
+
+/** Added to the system prompt when the AI picks a chat back up from a teammate. */
+export const HANDBACK_NOTE =
+  "A teammate from the business was handling this chat and has now passed it back to you. Their messages appear as yours in the history. Carry on from where they left off: don't greet the customer again, don't repeat questions they already answered, and keep any promise the teammate made unless it breaks a rule above (if so, hand the chat over).";
 
 /** Logged only: a blocked reply leads to a silent handoff, so this is never sent. */
 const FALLBACK_HANDOFF = "(blocked by the guard; handed to a teammate)";
@@ -47,7 +53,7 @@ export function agentTurnHandler(db: Db, boss: PgBoss) {
 
 type TxRunner = <R>(fn: (trx: Tx) => Promise<R>) => Promise<R>;
 
-async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, tx: TxRunner, obs: TraceHandle, boss: PgBoss): Promise<void> {
+async function runTurn({ businessId, conversationId, messageId, handback }: AgentTurnJob, tx: TxRunner, obs: TraceHandle, boss: PgBoss): Promise<void> {
   const turn = await tx((trx) => loadTurn(trx, businessId, conversationId, messageId));
   if (!turn) {
     obs.update({ output: { skipped: "superseded, paused, already answered, or not a channel we send on" } });
@@ -66,7 +72,9 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
 
   // Business facts + case facts/orders + rolling summary, and the history window (variant C).
   const ctx = assembleContext({ agent: turn.context, facts: turn.facts, orders: turn.orders, summary: turn.summary, history: turn.history }, "C");
-  let system = ctx.system;
+  let system = handback ? `${ctx.system}
+
+${HANDBACK_NOTE}` : ctx.system;
   turn.tools.builtins = [];
   // Sales tools (always): catalog search, exact quotes, discount check, ready_to_pay, handoff.
   // The app never takes money: ready_to_pay either unlocks the business's own
@@ -78,6 +86,7 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
       products: turn.catalog.products,
       zones: turn.catalog.zones,
       limits: turn.catalog.limits,
+      discountHandoff: turn.catalog.discountHandoff,
       state: sales,
       recordOrder: (q, customer) => tx((trx) => insertOrder(trx, businessId, conversationId, q, customer)),
       checkoutTools: checkoutTools.map((t) => t.exposed),
@@ -240,7 +249,7 @@ async function runTurn({ businessId, conversationId, messageId }: AgentTurnJob, 
       .updateTable("conversations")
       .set({
         last_message_at: sql`now()`,
-        ...(silent ? { status: "paused_for_human" as const, escalation_reason: reply.handoffReason, paused_at: sql`now()`, handoff_notified_at: null } : {}),
+        ...(silent ? { ...pauseFields("escalation", reply.handoffReason ?? "handed to a teammate"), handoff_notified_at: null } : {}),
       })
       .where("id", "=", conversationId)
       .execute();
@@ -298,7 +307,8 @@ interface Turn {
   tools: AgentTools;
   photos: ProductPhotos[];
   channel: TurnChannel;
-  catalog: { products: CatalogProduct[]; zones: Zone[]; limits: Limits };
+  /** discountHandoff: the owner's "discount above the limit" handover rule is on. */
+  catalog: { products: CatalogProduct[]; zones: Zone[]; limits: Limits; discountHandoff: boolean };
   guard: GuardContext;
   summary: string | null;
   /** Messages newer than the summary (this turn's inbound included). */
@@ -384,7 +394,7 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
 
   const escalations = await trx
     .selectFrom("escalation_rules")
-    .select(["description", "escalation_contact"])
+    .select(["key", "description", "escalation_contact"])
     .where("business_id", "=", businessId)
     .where("enabled", "=", true)
     .where("status", "=", "approved")
@@ -452,7 +462,7 @@ export async function loadTurn(trx: Tx, businessId: string, conversationId: stri
     tools: await loadAgentTools(trx),
     photos: channel.kind === "whatsapp" ? await loadProductPhotos(trx) : [],
     channel,
-    catalog: { products, zones, limits },
+    catalog: { products, zones, limits, discountHandoff: escalations.some((e) => e.key === "discount_above_limit") },
     summary: convo.summary,
     unsummarised: Number(pending.n),
     facts,

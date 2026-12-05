@@ -1,7 +1,7 @@
 import { recordHumanEcho, recordInboundMessage, recordMessageStatuses, resolveChannelAccount, withSystem } from "@sa/db";
 import { parseEchoes, parseStatuses, parseWebhook, verifySignature } from "@sa/whatsapp";
 import { getDb } from "@/lib/db";
-import { enqueueAgentTurn } from "@/lib/jobs";
+import { enqueueAgentTurn, enqueueNotifyPush } from "@/lib/jobs";
 
 export const dynamic = "force-dynamic";
 
@@ -65,6 +65,9 @@ export async function POST(req: Request) {
       // null = duplicate delivery. A paused conversation waits for a human.
       if (stored && stored.status === "agent") {
         await enqueueAgentTurn({ businessId, conversationId: stored.conversationId, messageId: stored.messageId });
+      } else if (stored) {
+        // A person is handling this chat: tell their phone (best effort, never fails the webhook).
+        await enqueueNotifyPush({ businessId, conversationId: stored.conversationId }).catch((e) => console.warn("[whatsapp] push not queued:", e instanceof Error ? e.message : e));
       }
     } catch (e) {
       failed++;
