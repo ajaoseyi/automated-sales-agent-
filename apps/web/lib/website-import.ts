@@ -12,6 +12,11 @@ const MAX_PAGE_BYTES = 1_500_000;
 const MAX_REDIRECTS = 4;
 const MAX_TEXT_PER_PAGE = 6_000;
 const MAX_TEXT_TOTAL = 18_000;
+/** A home page with less text than this is probably built by JavaScript: render it. */
+const THIN_TEXT = 200;
+/** Extra pages to render after a rendered home page (Chrome is slow and the box is small). */
+const MAX_RENDERED_EXTRA = 2;
+const RENDER_TIMEOUT_MS = 40_000;
 
 /** Refuse hosts that resolve to our own network (same rule as MCP servers). Dev can opt in with MCP_ALLOW_LOCAL. */
 async function checkHost(url: URL): Promise<void> {
@@ -62,6 +67,33 @@ async function fetchPage(start: URL): Promise<{ url: URL; html: string }> {
     return { url, html: await readCapped(res) };
   }
   throw new SiteError("The website redirected too many times.");
+}
+
+/**
+ * The page as a browser sees it after its scripts run, from the render service
+ * (sales-agent-render, headless Chrome). Null when the service isn't set up or
+ * fails: the caller keeps the plain HTML.
+ */
+async function renderPage(url: URL): Promise<string | null> {
+  const base = process.env.WEBSITE_RENDER_URL;
+  if (!base) return null;
+  try {
+    const res = await fetch(new URL("/render", base), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: url.href }),
+      signal: AbortSignal.timeout(RENDER_TIMEOUT_MS),
+    });
+    const body = (await res.json()) as { html?: string; error?: string };
+    if (!res.ok || typeof body.html !== "string") {
+      console.warn(`[website-import] render failed for ${url.host}: ${body.error ?? res.status}`);
+      return null;
+    }
+    return body.html;
+  } catch (e) {
+    console.warn(`[website-import] render failed for ${url.host}:`, e instanceof Error ? e.message : e);
+    return null;
+  }
 }
 
 async function readCapped(res: Response): Promise<string> {
@@ -126,14 +158,32 @@ async function run(raw: string): Promise<SiteImport> {
     throw new SiteError((e as Error).message);
   }
   const home = await fetchPage(start);
+  // Sites built with JavaScript (React, Vite, Lovable…) send an empty shell:
+  // load those in a browser and read what it shows instead.
+  let rendered = false;
+  if (htmlToText(home.html).length < THIN_TEXT) {
+    const html = await renderPage(home.url);
+    if (html && htmlToText(html).length > htmlToText(home.html).length) {
+      home.html = html;
+      rendered = true;
+    }
+  }
   const homeFacts = pageFacts(home.html, home.url);
   const texts = [{ url: home.url.href, text: htmlToText(home.html).slice(0, MAX_TEXT_PER_PAGE) }];
-  const extra = await Promise.allSettled(pickPages(homeFacts.links, home.url).map((u) => fetchPage(new URL(u))));
   const facts: PageFacts[] = [homeFacts];
-  for (const r of extra) {
-    if (r.status !== "fulfilled") continue;
-    facts.push(pageFacts(r.value.html, r.value.url));
-    texts.push({ url: r.value.url.href, text: htmlToText(r.value.html).slice(0, MAX_TEXT_PER_PAGE) });
+  const add = (html: string, url: URL) => {
+    facts.push(pageFacts(html, url));
+    texts.push({ url: url.href, text: htmlToText(html).slice(0, MAX_TEXT_PER_PAGE) });
+  };
+  if (rendered) {
+    // Its other pages are shells too. The renderer does one page at a time.
+    for (const u of pickPages(homeFacts.links, home.url, MAX_RENDERED_EXTRA)) {
+      const html = await renderPage(new URL(u));
+      if (html) add(html, new URL(u));
+    }
+  } else {
+    const extra = await Promise.allSettled(pickPages(homeFacts.links, home.url).map((u) => fetchPage(new URL(u))));
+    for (const r of extra) if (r.status === "fulfilled") add(r.value.html, r.value.url);
   }
   const instagram = facts.find((f) => f.instagram)?.instagram;
   const allText = texts.map((t) => t.text).join("\n");

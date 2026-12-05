@@ -29,7 +29,7 @@ if [[ -z ${SKIP_BUILD:-} ]]; then
 fi
 
 SA=apps/web/.next/standalone
-[[ -f $SA/apps/web/server.js && -f apps/worker/dist/worker.mjs ]] || { echo "build output missing"; exit 1; }
+[[ -f $SA/apps/web/server.js && -f apps/worker/dist/worker.mjs && -f apps/worker/dist/render.mjs ]] || { echo "build output missing"; exit 1; }
 
 echo "== package"
 # Standalone omits static assets; they go next to the app's .next folder.
@@ -38,7 +38,7 @@ cp -r apps/web/.next/static "$SA/apps/web/.next/static"
 [[ -d apps/web/public ]] && { rm -rf "$SA/apps/web/public"; cp -r apps/web/public "$SA/apps/web/public"; }
 # Symlinks are kept as-is (absolute Windows paths); the server rewrites them.
 tar -czf "$STAGE/web.tgz" -C "$SA" .
-tar -czf "$STAGE/worker.tgz" -C apps/worker/dist worker.mjs worker.mjs.map
+tar -czf "$STAGE/worker.tgz" -C apps/worker/dist worker.mjs worker.mjs.map render.mjs render.mjs.map
 du -h "$STAGE"/*.tgz | sed 's/^/   /'
 
 echo "== upload to $HOST"
@@ -73,6 +73,8 @@ chown -R root:root "$REL"; chmod -R a+rX "$REL"
 PREV=$(readlink -f "$BASE/current" 2>/dev/null || true)
 ln -sfn "$REL" "$BASE/current.new" && mv -Tf "$BASE/current.new" "$BASE/current"
 systemctl restart sales-agent-worker sales-agent-web
+# Optional page renderer (infra/server/40-render-service.sh); not part of the health check.
+if systemctl cat sales-agent-render >/dev/null 2>&1; then systemctl restart sales-agent-render || echo "warning: sales-agent-render didn't restart"; fi
 
 healthy() {
   for _ in $(seq 1 30); do
@@ -90,6 +92,7 @@ else
   if [[ -n $PREV && -d $PREV && $PREV != "$REL" ]]; then
     ln -sfn "$PREV" "$BASE/current.new" && mv -Tf "$BASE/current.new" "$BASE/current"
     systemctl restart sales-agent-worker sales-agent-web
+    systemctl cat sales-agent-render >/dev/null 2>&1 && systemctl restart sales-agent-render || true
     echo "rolled back to $(basename "$PREV")"
   fi
   exit 1
